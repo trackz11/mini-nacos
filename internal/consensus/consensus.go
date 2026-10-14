@@ -26,6 +26,9 @@ const (
 	CmdPublishBeta CommandType = "PublishBeta"
 	CmdBetaRelease CommandType = "BetaRelease"
 	CmdBetaAbandon CommandType = "BetaAbandon"
+	// M5：命名空间命令（design-m5 §1），由 nssvc 应用
+	CmdCreateNamespace CommandType = "CreateNamespace"
+	CmdDeleteNamespace CommandType = "DeleteNamespace"
 	// CmdNoop Raft Leader 上任时写入的占位命令（使先前 term 的条目可被提交）；
 	// 由 Router 内部消化，不分发到业务状态机。
 	CmdNoop CommandType = "Noop"

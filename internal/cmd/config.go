@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -17,7 +18,76 @@ func newConfigCmd() *cobra.Command {
 	}
 	cmd.AddCommand(newConfigPublishCmd(), newConfigGetCmd(), newConfigDeleteCmd(), newConfigListCmd(),
 		newConfigBetaCmd(), newConfigBetaReleaseCmd(), newConfigBetaAbandonCmd(),
-		newConfigHistoryCmd(), newConfigRollbackCmd())
+		newConfigHistoryCmd(), newConfigRollbackCmd(), newConfigExportCmd(), newConfigImportCmd())
+	return cmd
+}
+
+// ---------- 导入导出（M5，design-m5 §2.2；单命名空间） ----------
+
+func newConfigExportCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "export",
+		Short: "Export all configs of one namespace to a JSON file",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ns, _ := cmd.Flags().GetString("namespace")
+			file, _ := cmd.Flags().GetString("file")
+			if file == "" {
+				return fmt.Errorf("--file is required")
+			}
+			cl := newAPIClient(cmd)
+			q := url.Values{"namespace": {ns}}
+			raw, err := cl.getRaw("/v1/cs/config/export?" + q.Encode())
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(file, raw, 0o644); err != nil {
+				return err
+			}
+			fmt.Printf("exported namespace %s to %s (%d bytes)\n", ns, file, len(raw))
+			return nil
+		},
+	}
+	cmd.Flags().String("namespace", "public", "config namespace")
+	cmd.Flags().String("file", "", "output file path (required)")
+	return cmd
+}
+
+func newConfigImportCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "import",
+		Short: "Import configs from a JSON file (upsert into one namespace)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ns, _ := cmd.Flags().GetString("namespace")
+			file, _ := cmd.Flags().GetString("file")
+			if file == "" {
+				return fmt.Errorf("--file is required")
+			}
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			var dump struct {
+				Items []map[string]string `json:"items"`
+			}
+			if err := json.Unmarshal(raw, &dump); err != nil {
+				return fmt.Errorf("invalid import file: %w", err)
+			}
+			body := map[string]any{"namespace": ns, "items": dump.Items}
+			cl := newAPIClient(cmd)
+			var out struct {
+				Imported int `json:"imported"`
+				Skipped  int `json:"skipped"`
+			}
+			if err := cl.doJSON("POST", "/v1/cs/config/import", body, &out); err != nil {
+				return err
+			}
+			fmt.Printf("imported %d, skipped %d (same digest) into namespace %s\n",
+				out.Imported, out.Skipped, ns)
+			return nil
+		},
+	}
+	cmd.Flags().String("namespace", "public", "target config namespace")
+	cmd.Flags().String("file", "", "input file exported by `config export` (required)")
 	return cmd
 }
 

@@ -6,6 +6,7 @@
 |---|---|---|---|
 | v1.0 | 2026-10-14 | zelin | 初版：自动化测试 → 验收脚本 → 手动功能/SDK/集群/认证/灰度，按序执行 |
 | v1.1 | 2026-10-14 | zelin | M4 增量：配置历史/回滚（§3.3）、SDK 鉴权与多地址（§4/§6）、/metrics 与线性一致读（§8） |
+| v1.2 | 2026-10-15 | zelin | M5 增量：命名空间管理、订阅查询、配置导入导出（§9）、Web 控制台（§9.4） |
 
 ---
 
@@ -33,7 +34,7 @@ pkill -f "mini-nacos server" ; sleep 1
 make test
 ```
 
-**预期**：`ok` 开头共 **15 行**（internal 12 个包 + sdk 3 个包），无 FAIL。关键覆盖点：
+**预期**：`ok` 开头共 **16 行**（internal 13 个包 + sdk 3 个包），无 FAIL。关键覆盖点：
 
 | 包 | 验证内容 |
 |---|---|
@@ -41,9 +42,10 @@ make test
 | raft | 选举、复制提交、Follower 重定向、kill Leader 重选、日志冲突回退、快照恢复、落后节点 InstallSnapshot 追平、ReadIndex 确认与拒绝 |
 | naming | Apply 幂等矩阵、TTL 时序、Beat 复活、事件排序与重放抑制、接管宽限 |
 | configsvc | 发布/同内容 no-op/删除幂等、灰度三命令、快照导出恢复、历史记录与回滚、快照 v2 往返 |
-| authsvc | 登录/JWT 过期与篡改、权限矩阵、bootstrap token 一次性、恢复 |
-| server | 校验表、认证 401/403、Follower 转发与 503、/metrics 输出、线性一致读头标注 |
-| ws | 订阅差异推送、服务推送、慢消费者断开、灰度白名单推送 |
+| authsvc | 登录/JWT 过期与篡改、权限矩阵、bootstrap token 一次性、恢复、命名空间引用查询 |
+| nssvc | 命名空间 CRUD 幂等矩阵、隐式 public 保护、快照往返 |
+| server | 校验表、认证 401/403、Follower 转发与 503、/metrics 输出、线性一致读头标注、命名空间/订阅/导入导出/控制台静态回退 |
+| ws | 订阅差异推送、服务推送、慢消费者断开、灰度白名单推送、订阅快照 |
 | metrics | 文本格式渲染、计数累加、label 转义与排序 |
 | sdk | 重连重放、digest 去重、自动心跳重注册、加权轮询、热更新、token 透传、多地址 failover |
 
@@ -289,13 +291,83 @@ pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
 
 ---
 
-## 9. 进阶（可选）
+## 9. M5：命名空间、订阅查询、导入导出与控制台
+
+### 9.1 命名空间管理
+
+接 §3.1 的单机（18848）：
+
+```bash
+./bin/mini-nacos namespace create --server 127.0.0.1:18848 --namespace prod --name 生产 --description demo
+./bin/mini-nacos namespace list    --server 127.0.0.1:18848
+./bin/mini-nacos namespace delete  --server 127.0.0.1:18848 --namespace prod
+```
+
+| 步骤 | 预期 |
+|---|---|
+| ① create 后 list | 两行：`public … (implicit)` 与 `prod 生产 demo`，total 2 |
+| ② 重复 create 同名 | 成功（upsert 语义，更新 name/description） |
+| ③ prod 下发布配置后 delete | 400 `still has … configs`（引用守卫） |
+| ④ 清空配置后 delete | 成功；list 回到 total 1 |
+| ⑤ create/delete `public` | 均 400（隐式命名空间不可创建/删除） |
+| ⑥ delete 未知 namespace | 404 |
+| ⑦ 鉴权开启时（接 §6）非 admin 操作 | 403（创建/删除为 admin 专属；list 为 reader+） |
+
+### 9.2 订阅关系查询
+
+```bash
+go run ./examples/subscriber --addr 127.0.0.1:18848 --data-id app.yaml --service order-svc &
+curl -s localhost:18848/v1/operator/subscriptions | python3 -m json.tool | head -20
+```
+
+**预期**：`configCount ≥ 1` 且 configs 里能看到 `app.yaml` 的订阅者（`clients` 含
+`remoteIP: 127.0.0.1`）；services 里出现 `order-svc`（需先有实例或直接订阅即可）。
+
+### 9.3 配置导入导出（单命名空间）
+
+```bash
+./bin/mini-nacos config export --server 127.0.0.1:18848 --namespace public --file /tmp/dump.json
+./bin/mini-nacos config delete --server 127.0.0.1:18848 --data-id app.yaml
+./bin/mini-nacos config import --server 127.0.0.1:18848 --namespace public --file /tmp/dump.json
+./bin/mini-nacos config import --server 127.0.0.1:18848 --namespace public --file /tmp/dump.json   # 再来一次
+```
+
+**预期**：第一次 import `imported N, skipped 0`，被删配置恢复；第二次同文件
+`skipped N`（同 digest 跳过、不产生新历史记录）。export 不带 `--namespace` 直接 400。
+
+### 9.4 Web 控制台（只读）
+
+```bash
+make console && make build        # 首次需要；之后直接 make build 即可
+./bin/mini-nacos server --port 18848 --data-dir /tmp/m5ui --log-level info &
+open http://localhost:8848/
+```
+
+| 页面 | 检查点 |
+|---|---|
+| 概览 | 节点 nodeId/state 徽标、term/commitIndex、服务/配置/订阅计数 |
+| 服务 | 切命名空间 → 服务表 → 点击行看实例表（healthy 徽标、weight、metadata 标签） |
+| 配置 | 切命名空间 → 配置表 → 点击行：内容视图 + 历史版本列表（含 M4 回滚目标 version） |
+| 订阅 | 两张表与 §9.2 的 JSON 一致 |
+| 命名空间 | §9.1 的列表（implicit 徽标） |
+| 鉴权联动 | `--auth` 启动：首次进入跳登录页；§6 的 admin 登录后各页正常；登出清 token |
+
+SPA 前端路由（如直接刷 `/services`）返回 index.html 由服务端回退保证（单测
+`TestConsoleStatic` 覆盖）。无 node 环境时 `make build` 得到占位页——属预期行为。
+
+```bash
+pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
+```
+
+---
+
+## 10. 进阶（可选）
 
 - **WAL 半写恢复**：kill -9 server 后向 `data/wal/*.log` 末尾追加半行 JSON 再启动 → 正常恢复且该行被截断（单测 `TestLogStore_TornTail` 覆盖；手动复现：`echo -n '{"index":99' >> data/wal/00000001.log`）。
 - **中部损坏拒启**：把日志第 2 行改坏（保留第 3 行完好）再启动 → 报 `middle corruption` 拒绝启动。
 - **快照与慢消费者**：触发条件分别是写入 1 万条与订阅者停读 256 帧，手动构造成本高，由 `TestRaft_Snapshot*` / `TestConn_SlowConsumer` 覆盖，此处不手测。
 
-## 10. 覆盖对照表
+## 11. 覆盖对照表
 
 | 功能 | 自动化 | 手动章节 |
 |---|---|---|
@@ -308,9 +380,11 @@ pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
 | SDK 鉴权与多地址 | sdk 单测 | §6/§8.3 |
 | 灰度 | configsvc/ws 单测 + accept-m3 | §7 |
 | /metrics 与线性一致读 | metrics/server 单测 | §8 |
-| 存储边界 | storage 单测 | §9 |
+| 命名空间/订阅/导入导出 | nssvc/server 单测 | §9.1–9.3 |
+| Web 控制台 | server 静态回退单测 + 前端 build | §9.4 |
+| 存储边界 | storage 单测 | §10 |
 
-## 11. 常见问题
+## 12. 常见问题
 
 | 现象 | 处置 |
 |---|---|

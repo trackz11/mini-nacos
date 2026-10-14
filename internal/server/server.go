@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,6 +26,7 @@ import (
 	"github.com/zelinw/mini-nacos/internal/consensus"
 	"github.com/zelinw/mini-nacos/internal/metrics"
 	"github.com/zelinw/mini-nacos/internal/naming"
+	"github.com/zelinw/mini-nacos/internal/nssvc"
 )
 
 // maxBodySize 单请求体上限 64KB（§8）。
@@ -50,18 +53,26 @@ type ClusterInfo interface {
 	StatusSnapshot() any // /v1/operator/status 响应体
 }
 
+// SubscriptionsViewer 订阅关系查询能力（ws.Gateway 实现，design-m5 §2.1）。
+type SubscriptionsViewer interface {
+	SubscriptionsSnapshot() any
+}
+
 // Options 装配参数；nil 字段按能力缺失处理（不挂路由/不启用中间件）。
 type Options struct {
-	Naming      *naming.Service
-	Config      *configsvc.Service
-	Auth        *authsvc.Service // nil = 鉴权关闭（--auth off）
-	NodeID      string
-	WSHandler   http.Handler                 // /ws
-	RaftHandler http.Handler                 // /raft/*（绕过业务鉴权：节点间信任由部署网络保障）
-	Cluster     ClusterInfo                  // nil = 单机模式（不转发）
-	Reader      consensus.LinearizableReader // nil = 业务读不做 ReadIndex（纯本地读）
-	Metrics     *metrics.Registry            // nil = 不挂 /metrics、不打点
-	Logger      *slog.Logger
+	Naming        *naming.Service
+	Config        *configsvc.Service
+	Auth          *authsvc.Service // nil = 鉴权关闭（--auth off）
+	NS            *nssvc.Service   // nil = 不挂命名空间管理路由（M5）
+	NodeID        string
+	WSHandler     http.Handler                 // /ws
+	RaftHandler   http.Handler                 // /raft/*（绕过业务鉴权：节点间信任由部署网络保障）
+	Cluster       ClusterInfo                  // nil = 单机模式（不转发）
+	Subscriptions SubscriptionsViewer          // nil = 不挂 /v1/operator/subscriptions
+	ConsoleFS     fs.FS                        // 控制台静态资源；nil = 不挂 /（embed 自 frontend/dist）
+	Reader        consensus.LinearizableReader // nil = 业务读不做 ReadIndex（纯本地读）
+	Metrics       *metrics.Registry            // nil = 不挂 /metrics、不打点
+	Logger        *slog.Logger
 }
 
 // New 组装全部路由并套上完整中间件链，返回最终 http.Handler。
@@ -73,7 +84,8 @@ func New(o Options) http.Handler {
 	api := &API{svc: o.Naming, log: logger}
 	cs := &csAPI{svc: o.Config}
 	au := &authAPI{svc: o.Auth}
-	op := &opAPI{cluster: o.Cluster, nodeID: o.NodeID}
+	op := &opAPI{cluster: o.Cluster, nodeID: o.NodeID, subs: o.Subscriptions}
+	nsa := &nsAPI{ns: o.NS, configs: o.Config, naming: o.Naming, auth: o.Auth}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/ns/instance", api.handleRegister)
@@ -87,6 +99,8 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /v1/cs/config/list", cs.handleList)
 	mux.HandleFunc("GET /v1/cs/config/history", cs.handleHistory)
 	mux.HandleFunc("POST /v1/cs/config/rollback", cs.handleRollback)
+	mux.HandleFunc("GET /v1/cs/config/export", cs.handleExport)
+	mux.HandleFunc("POST /v1/cs/config/import", cs.handleImport)
 	mux.HandleFunc("POST /v1/cs/config/beta", cs.handleBetaPublish)
 	mux.HandleFunc("POST /v1/cs/config/beta/release", cs.handleBetaRelease)
 	mux.HandleFunc("POST /v1/cs/config/beta/abandon", cs.handleBetaAbandon)
@@ -94,7 +108,15 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("POST /v1/auth/user", au.handleUserUpsert)
 	mux.HandleFunc("DELETE /v1/auth/user", au.handleUserDelete)
 	mux.HandleFunc("GET /v1/auth/user/list", au.handleUserList)
+	if o.NS != nil {
+		mux.HandleFunc("POST /v1/namespace", nsa.handleCreate)
+		mux.HandleFunc("DELETE /v1/namespace", nsa.handleDelete)
+		mux.HandleFunc("GET /v1/namespace/list", nsa.handleList)
+	}
 	mux.HandleFunc("GET /v1/operator/status", op.handleStatus)
+	if o.Subscriptions != nil {
+		mux.HandleFunc("GET /v1/operator/subscriptions", op.handleSubscriptions)
+	}
 	mux.Handle("GET /healthz", NewHealthzHandler(o.NodeID))
 	if o.Metrics != nil {
 		mux.Handle("GET /metrics", o.Metrics.Handler())
@@ -104,6 +126,11 @@ func New(o Options) http.Handler {
 	}
 	if o.RaftHandler != nil {
 		mux.Handle("/raft/", o.RaftHandler)
+	}
+	if o.ConsoleFS != nil {
+		// 不带方法注册：与 "/raft/"（同样不带方法）仅是路径包含关系，无模式冲突；
+		// 业务路由均更具体，优先命中
+		mux.Handle("/", consoleHandler(o.ConsoleFS))
 	}
 
 	var h http.Handler = mux
@@ -190,8 +217,11 @@ func authMiddleware(next http.Handler, o *Options, logger *slog.Logger) http.Han
 			return
 		}
 		path := r.URL.Path
-		// /metrics 与 healthz 同级放开（运维端点，生产部署由网络层保护）
-		if path == "/healthz" || path == "/metrics" || path == "/v1/auth/login" || len(path) >= 6 && path[:6] == "/raft/" {
+		// /metrics 与 healthz 同级放开（运维端点，生产部署由网络层保护）；
+		// 控制台静态资源同样放开——页面不含数据，数据全部经下方鉴权 API 获取（design-m5 §3.2）
+		if path == "/healthz" || path == "/metrics" || path == "/v1/auth/login" ||
+			path == "/" || path == "/favicon.ico" || strings.HasPrefix(path, "/assets/") ||
+			len(path) >= 6 && path[:6] == "/raft/" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -891,11 +921,227 @@ func (au *authAPI) handleUserList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"users": au.svc.List()})
 }
 
+// ---------- 命名空间管理（M5，design-m5 §1） ----------
+
+type nsAPI struct {
+	ns      *nssvc.Service
+	configs *configsvc.Service
+	naming  *naming.Service
+	auth    *authsvc.Service // nil = 鉴权关闭
+}
+
+type namespaceCreateRequest struct {
+	Namespace   string `json:"namespace"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+type namespaceItem struct {
+	Namespace   string    `json:"namespace"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Implicit    bool      `json:"implicit"`
+	CreatedAt   time.Time `json:"createdAt,omitempty"`
+}
+
+// requireAdminNS 命名空间是集群级资源，创建/删除仅 admin（design-m5 §1.3）；
+// 鉴权关闭时（auth==nil）无身份概念，放行。
+func (a *nsAPI) requireAdminNS(w http.ResponseWriter, r *http.Request) bool {
+	if a.auth == nil {
+		return true
+	}
+	id, ok := IdentityFrom(r.Context())
+	if !ok || id.Role != authsvc.RoleAdmin {
+		writeError(w, http.StatusForbidden, "admin only")
+		return false
+	}
+	return true
+}
+
+func (a *nsAPI) handleCreate(w http.ResponseWriter, r *http.Request) {
+	if !a.requireAdminNS(w, r) {
+		return
+	}
+	var req namespaceCreateRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !namespaceRe.MatchString(req.Namespace) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid or missing namespace %q", req.Namespace))
+		return
+	}
+	if err := a.ns.Create(r.Context(), nssvc.Namespace{
+		ID: req.Namespace, Name: req.Name, Description: req.Description,
+	}); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeOK(w)
+}
+
+func (a *nsAPI) handleDelete(w http.ResponseWriter, r *http.Request) {
+	if !a.requireAdminNS(w, r) {
+		return
+	}
+	ns := r.URL.Query().Get("namespace")
+	if !namespaceRe.MatchString(ns) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid or missing namespace %q", ns))
+		return
+	}
+	// 删除守卫（design-m5 §1.3）：仍有配置/实例/用户引用时拒绝
+	if _, total := a.configs.List(ns, 0, 1); total > 0 {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("namespace %q still has %d configs", ns, total))
+		return
+	}
+	if _, total := a.naming.ListServices(ns, 0, 1); total > 0 {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("namespace %q still has services/instances", ns))
+		return
+	}
+	if a.auth != nil && a.auth.NamespaceUsed(ns) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("namespace %q is still referenced by users", ns))
+		return
+	}
+	if err := a.ns.Delete(r.Context(), ns); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeOK(w)
+}
+
+func (a *nsAPI) handleList(w http.ResponseWriter, _ *http.Request) {
+	items := []namespaceItem{{
+		Namespace: "public", Name: "Public", Description: "implicit default namespace", Implicit: true,
+	}}
+	for _, n := range a.ns.List() {
+		items = append(items, namespaceItem{
+			Namespace: n.ID, Name: n.Name, Description: n.Description, CreatedAt: n.CreatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": len(items), "items": items})
+}
+
+// ---------- 配置导入导出（M5，design-m5 §2.2；强制单命名空间，对齐鉴权粒度） ----------
+
+type exportItem struct {
+	Group   string `json:"group"`
+	DataID  string `json:"dataId"`
+	Content string `json:"content"`
+	Format  string `json:"format"`
+	Digest  string `json:"digest"`
+}
+
+func (cs *csAPI) handleExport(w http.ResponseWriter, r *http.Request) {
+	ns := r.URL.Query().Get("namespace")
+	if ns == "" {
+		writeError(w, http.StatusBadRequest, "namespace is required for export (single-namespace scope)")
+		return
+	}
+	if !namespaceRe.MatchString(ns) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid namespace %q", ns))
+		return
+	}
+	keys, total := cs.svc.List(ns, 0, 0) // limit<=0 = 不限制
+	items := make([]exportItem, 0, len(keys))
+	for _, k := range keys {
+		cfg, err := cs.svc.Get(k.Namespace, k.Group, k.DataID)
+		if err != nil {
+			continue // 并发删除的项跳过
+		}
+		items = append(items, exportItem{
+			Group: k.Group, DataID: k.DataID, Content: cfg.Content, Format: cfg.Format, Digest: cfg.Digest,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=mini-nacos-configs-%s.json", ns))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"exportedAt": time.Now().UTC(), "namespace": ns, "count": total, "items": items,
+	})
+}
+
+type importItem struct {
+	Group   string `json:"group"`
+	DataID  string `json:"dataId"`
+	Content string `json:"content"`
+	Format  string `json:"format"`
+}
+
+type configImportRequest struct {
+	Namespace string       `json:"namespace"`
+	Items     []importItem `json:"items"`
+}
+
+const maxImportItems = 1000
+
+func (cs *csAPI) handleImport(w http.ResponseWriter, r *http.Request) {
+	var req configImportRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Namespace == "" {
+		req.Namespace = defaultNamespace
+	}
+	if !namespaceRe.MatchString(req.Namespace) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid namespace %q", req.Namespace))
+		return
+	}
+	if len(req.Items) == 0 {
+		writeError(w, http.StatusBadRequest, "items is required")
+		return
+	}
+	if len(req.Items) > maxImportItems {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("too many items: %d (max %d)", len(req.Items), maxImportItems))
+		return
+	}
+	// 先整体校验，避免半截导入
+	for i, it := range req.Items {
+		if it.Group == "" {
+			it.Group = defaultGroup
+			req.Items[i].Group = defaultGroup
+		}
+		if !groupRe.MatchString(it.Group) || !dataIDRe.MatchString(it.DataID) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid item %d: bad group/dataId", i))
+			return
+		}
+		if len(it.Content) > 256<<10 {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid item %d: content too large", i))
+			return
+		}
+		if it.Format == "" {
+			req.Items[i].Format = "text"
+		}
+		switch req.Items[i].Format {
+		case "text", "yaml", "json", "properties":
+		default:
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid item %d: bad format %q", i, req.Items[i].Format))
+			return
+		}
+	}
+	imported, skipped := 0, 0
+	for _, it := range req.Items {
+		// 同 digest 跳过：不打 WAL、不触发推送（与单条发布 no-op 语义一致）
+		if cfg, err := cs.svc.Get(req.Namespace, it.Group, it.DataID); err == nil &&
+			cfg.Digest == configsvc.DigestOf(it.Content) {
+			skipped++
+			continue
+		}
+		if err := cs.svc.Publish(r.Context(), configsvc.PublishInput{
+			Namespace: req.Namespace, Group: it.Group, DataID: it.DataID,
+			Content: it.Content, Format: it.Format,
+		}); err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		imported++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"imported": imported, "skipped": skipped})
+}
+
 // ---------- operator status（design-m3 §9） ----------
 
 type opAPI struct {
-	cluster ClusterInfo // 可能 nil（单机）
+	cluster ClusterInfo         // 可能 nil（单机）
 	nodeID  string
+	subs    SubscriptionsViewer // 可能 nil（不挂路由）
 }
 
 func (op *opAPI) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -906,6 +1152,28 @@ func (op *opAPI) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodeId": op.nodeID, "state": "leader", "mode": "standalone",
 		"term": 1, "commitIndex": 0, "lastIndex": 0,
+	})
+}
+
+func (op *opAPI) handleSubscriptions(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, op.subs.SubscriptionsSnapshot())
+}
+
+// ---------- 控制台静态服务（M5，design-m5 §3.1） ----------
+
+// consoleHandler SPA 静态资源：命中文件直接返回，未命中回退 index.html（前端路由）。
+// 静态资源本身在 authMiddleware 豁免名单内——页面不含数据，数据经既有鉴权 API 获取。
+func consoleHandler(fsys fs.FS) http.Handler {
+	fileServer := http.FileServerFS(fsys)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if p == "" || p == "." {
+			p = "index.html"
+		}
+		if _, err := fs.Stat(fsys, p); err != nil {
+			r.URL.Path = "/" // SPA 回退：/services 等前端路由统一返回入口页
+		}
+		fileServer.ServeHTTP(w, r)
 	})
 }
 
@@ -971,10 +1239,12 @@ func writeAPIError(w http.ResponseWriter, err error) {
 		errors.Is(err, naming.ErrServiceNotFound),
 		errors.Is(err, configsvc.ErrConfigNotFound),
 		errors.Is(err, configsvc.ErrHistoryNotFound),
+		errors.Is(err, nssvc.ErrNamespaceNotFound),
 		errors.Is(err, authsvc.ErrUserNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, configsvc.ErrNoGray),
-		errors.Is(err, configsvc.ErrInvalidRollbackTarget):
+		errors.Is(err, configsvc.ErrInvalidRollbackTarget),
+		errors.Is(err, nssvc.ErrImplicitNamespace):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal error")

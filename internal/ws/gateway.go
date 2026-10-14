@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -318,6 +320,76 @@ func deleteSub(index map[string]map[string]*conn, ks string, c *conn) {
 			delete(index, ks)
 		}
 	}
+}
+
+// SubscriptionsSnapshot 订阅关系快照（design-m5 §2.1，/v1/operator/subscriptions 数据源）：
+// 两级索引浅拷贝为值切片，调用方无需加锁；clients 按 id 排序保证输出稳定。
+func (g *Gateway) SubscriptionsSnapshot() any {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cfgs := make([]map[string]any, 0, len(g.cfgSubs))
+	for ks, conns := range g.cfgSubs {
+		ns, group, dataID := splitConfigKey(ks)
+		cfgs = append(cfgs, map[string]any{
+			"namespace": ns, "group": group, "dataId": dataID,
+			"clients": clientViews(conns),
+		})
+	}
+	svcs := make([]map[string]any, 0, len(g.svcSubs))
+	for ks, conns := range g.svcSubs {
+		ns, svc := splitServiceKey(ks)
+		svcs = append(svcs, map[string]any{
+			"namespace": ns, "serviceName": svc,
+			"clients": clientViews(conns),
+		})
+	}
+	sortMapsByString(cfgs, "namespace", "group", "dataId")
+	sortMapsByString(svcs, "namespace", "serviceName")
+	return map[string]any{
+		"configCount": len(cfgs), "serviceCount": len(svcs),
+		"configs": cfgs, "services": svcs,
+	}
+}
+
+// clientViews 连接表 → 稳定排序的 [{id, remoteIP}] 视图。
+func clientViews(conns map[string]*conn) []map[string]any {
+	out := make([]map[string]any, 0, len(conns))
+	for _, c := range conns {
+		out = append(out, map[string]any{"id": c.id, "remoteIP": c.remoteIP})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i]["id"].(string) < out[j]["id"].(string)
+	})
+	return out
+}
+
+func splitConfigKey(ks string) (ns, group, dataID string) {
+	parts := strings.SplitN(ks, "#", 3)
+	if len(parts) == 3 {
+		return parts[0], parts[1], parts[2]
+	}
+	return ks, "", ""
+}
+
+func splitServiceKey(ks string) (ns, svc string) {
+	if i := strings.Index(ks, "#"); i >= 0 {
+		return ks[:i], ks[i+1:]
+	}
+	return ks, ""
+}
+
+// sortMapsByString 按 keys 依次比较 map 的字符串字段，稳定输出。
+func sortMapsByString(ms []map[string]any, keys ...string) {
+	sort.Slice(ms, func(i, j int) bool {
+		for _, k := range keys {
+			a, _ := ms[i][k].(string)
+			b, _ := ms[j][k].(string)
+			if a != b {
+				return a < b
+			}
+		}
+		return false
+	})
 }
 
 // removeConn 连接断开时反查清理全部订阅与连接表。

@@ -8,6 +8,7 @@ Go 实现的简易 Nacos：服务注册中心 + 配置中心。
 - [x] M2 配置中心 + WebSocket 推送 + Go SDK（热更新、订阅、客户端负载均衡、断线重连重放）
 - [x] M3 Raft 集群 + 快照持久化 + 权限认证 + 灰度发布
 - [x] M4 配置历史/回滚 + SDK 鉴权与多地址 failover + `/metrics` 可观测 + ReadIndex 线性一致读
+- [x] M5 命名空间管理 + 订阅关系查询 + 配置导入导出 + 只读 Web 控制台（Vite+React+TS，embed 进单二进制）
 
 ## 快速开始
 
@@ -103,6 +104,28 @@ make accept-m2   # M2 验收：配置热更新推送→服务推送→重启自�
 make accept-m3   # M3 验收：三节点选举→Follower 转发→kill Leader 重选→追平→灰度
 ```
 
+### Web 控制台（M5，只读）
+
+```bash
+make console && make build      # 构建前端并 embed 进二进制（无 node 时 make build 为占位页）
+./bin/mini-nacos server --port 8848 --data-dir ./data
+open http://localhost:8848/     # 概览 / 服务实例 / 配置与历史 / 订阅关系 / 命名空间
+```
+
+`--auth on` 时页面自动跳登录（复用 `/v1/auth/login` 的 JWT）；开发模式进 `frontend/`
+执行 `npm run dev`（Vite :5173，代理到 8848）。
+
+### 命名空间与导入导出（M5）
+
+```bash
+./bin/mini-nacos namespace create --server 127.0.0.1:8848 --namespace prod --name 生产   # admin
+./bin/mini-nacos namespace list   --server 127.0.0.1:8848                                # 含隐式 public
+./bin/mini-nacos namespace delete --server 127.0.0.1:8848 --namespace prod               # 仍有数据时拒绝
+
+./bin/mini-nacos config export --server 127.0.0.1:8848 --namespace public --file dump.json
+./bin/mini-nacos config import --server 127.0.0.1:8848 --namespace public --file dump.json  # 同 digest 跳过
+```
+
 ## 可观测与一致性
 
 ```bash
@@ -130,4 +153,5 @@ curl -si 'localhost:8848/v1/ns/instance/list?serviceName=order-svc' | grep X-Min
 - [docs/design-m2.md](docs/design-m2.md) — M2 实现规格（帧协议、SDK 分层、存储可替换性）
 - [docs/design-m3.md](docs/design-m3.md) — M3 实现规格（Raft、鉴权、灰度）
 - [docs/design-m4.md](docs/design-m4.md) — M4 实现规格（历史/回滚、SDK 鉴权与多地址、metrics、ReadIndex）
+- [docs/design-m5.md](docs/design-m5.md) — M5 实现规格（命名空间、订阅查询、导入导出、控制台）
 - [docs/TESTING.md](docs/TESTING.md) — 全量测试指南（按序执行）

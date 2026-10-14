@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -20,6 +22,7 @@ import (
 	"github.com/zelinw/mini-nacos/internal/consensus"
 	"github.com/zelinw/mini-nacos/internal/metrics"
 	"github.com/zelinw/mini-nacos/internal/naming"
+	"github.com/zelinw/mini-nacos/internal/nssvc"
 )
 
 // fakeCons 提交即应用，模拟 standalone 的服务态路径。
@@ -457,6 +460,141 @@ func TestConfigHistoryAndRollback(t *testing.T) {
 	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config/rollback",
 		map[string]any{"dataId": "app.yaml", "version": deleteVersion})
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// ---------- M5：命名空间 / 订阅 / 导入导出 / 控制台静态（design-m5） ----------
+
+// fakeSubs 订阅查询端点测试替身。
+type fakeSubs struct{ data map[string]any }
+
+func (f *fakeSubs) SubscriptionsSnapshot() any { return f.data }
+
+// newM5Server 带 nssvc/订阅/控制台的装配。
+func newM5Server(t *testing.T, subs SubscriptionsViewer, console fs.FS) (*httptest.Server, *nssvc.Service, *configsvc.Service) {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	hb := config.HeartbeatConfig{LeaseTTL: time.Hour, EvictAfter: time.Hour, CheckEvery: time.Hour}
+	svc := naming.New(hb, nil, log)
+	svc.BindConsensus(&fakeCons{sm: svc})
+	cfgSvc := configsvc.New(log)
+	cfgSvc.BindConsensus(&fakeCons{sm: cfgSvc})
+	nsSvc := nssvc.New(log)
+	nsSvc.BindConsensus(&fakeCons{sm: nsSvc})
+	ts := httptest.NewServer(New(Options{
+		Naming: svc, Config: cfgSvc, NS: nsSvc, NodeID: "solo",
+		Subscriptions: subs, ConsoleFS: console, Logger: log,
+	}))
+	t.Cleanup(ts.Close)
+	return ts, nsSvc, cfgSvc
+}
+
+func TestNamespaceEndpoints(t *testing.T) {
+	ts, _, _ := newM5Server(t, nil, nil)
+
+	// 创建 → 列表含新命名空间与隐式 public
+	resp, _ := doJSON(t, http.MethodPost, ts.URL+"/v1/namespace",
+		map[string]any{"namespace": "prod", "name": "生产", "description": "d1"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, raw := doJSON(t, http.MethodGet, ts.URL+"/v1/namespace/list", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var lr struct {
+		Count int `json:"count"`
+		Items []struct {
+			Namespace string `json:"namespace"`
+			Implicit  bool   `json:"implicit"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &lr))
+	require.Equal(t, 2, lr.Count)
+	require.Equal(t, "public", lr.Items[0].Namespace)
+	require.True(t, lr.Items[0].Implicit)
+	require.Equal(t, "prod", lr.Items[1].Namespace)
+
+	// public 不可创建/删除；未知 namespace 删除 404
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/namespace", map[string]any{"namespace": "public"})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/v1/namespace?namespace=public", nil)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/v1/namespace?namespace=no-such", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	// 引用守卫：有配置时拒绝删除
+	_, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config",
+		map[string]any{"namespace": "prod", "dataId": "a.yaml", "content": "x"})
+	resp, raw = doJSON(t, http.MethodDelete, ts.URL+"/v1/namespace?namespace=prod", nil)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Contains(t, raw, "configs")
+
+	// 清空配置后可删除
+	_, _ = doJSON(t, http.MethodDelete, ts.URL+"/v1/cs/config?namespace=prod&dataId=a.yaml", nil)
+	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/v1/namespace?namespace=prod", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestSubscriptionsEndpoint(t *testing.T) {
+	ts, _, _ := newM5Server(t, &fakeSubs{data: map[string]any{
+		"configCount": 1, "serviceCount": 0,
+		"configs":  []map[string]any{{"namespace": "public", "group": "G", "dataId": "d", "clients": []map[string]any{{"id": "c1", "remoteIP": "1.2.3.4"}}}},
+		"services": []map[string]any{},
+	}}, nil)
+
+	resp, raw := doJSON(t, http.MethodGet, ts.URL+"/v1/operator/subscriptions", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, raw, `"configCount":1`)
+	require.Contains(t, raw, "1.2.3.4")
+}
+
+func TestConfigExportImport(t *testing.T) {
+	ts, _, _ := newM5Server(t, nil, nil)
+	pub := func(dataID, content string) {
+		_, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config",
+			map[string]any{"dataId": dataID, "content": content})
+	}
+	pub("a.yaml", "v1")
+	pub("b.yaml", "v2")
+
+	// 导出：缺 namespace 400；正常导出为 attachment JSON
+	resp, _ := doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config/export", nil)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp, raw := doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config/export?namespace=public", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, resp.Header.Get("Content-Disposition"), "attachment")
+	require.Contains(t, raw, "a.yaml")
+	require.Contains(t, raw, "b.yaml")
+
+	// 删一条后导入：恢复 + 同 digest 跳过
+	_, _ = doJSON(t, http.MethodDelete, ts.URL+"/v1/cs/config?dataId=b.yaml", nil)
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config/import", json.RawMessage(raw))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_, got := doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config?dataId=b.yaml", nil)
+	require.Contains(t, got, "v2")
+	resp, raw2 := doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config/import", json.RawMessage(raw))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, raw2, `"skipped":2`)
+
+	// 上限与空 items
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config/import", map[string]any{"items": []any{}})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestConsoleStatic(t *testing.T) {
+	console := fstest.MapFS{
+		"index.html":     &fstest.MapFile{Data: []byte("<html>console</html>")},
+		"assets/app.js":  &fstest.MapFile{Data: []byte("console.js")},
+	}
+	ts, _, _ := newM5Server(t, nil, console)
+
+	// 根路径与 SPA 前端路由回退都返回 index.html
+	resp, raw := doJSON(t, http.MethodGet, ts.URL+"/", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, raw, "console")
+	resp, raw = doJSON(t, http.MethodGet, ts.URL+"/services", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, raw, "console")
+	// 静态资源命中直接返回
+	resp, raw = doJSON(t, http.MethodGet, ts.URL+"/assets/app.js", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, raw, "console.js")
 }
 
 // ---------- M4：metrics 与线性一致读（design-m4 §3/§4） ----------

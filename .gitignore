@@ -3,3 +3,7 @@ data/
 *.log
 # 根目录下所有点开头的目录（.mimosa、.idea、.vscode 等；点开头的文件不受影响）
 /*.*/
+# 前端：控制台依赖与构建产物（占位 index.html 除外，embed 需要它在库内）
+frontend/node_modules/
+frontend/dist/*
+!frontend/dist/index.html

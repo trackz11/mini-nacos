@@ -24,6 +24,7 @@ func NewRootCmd() *cobra.Command {
 	// --server/--token 供 CLI 子命令族（config/service/user/status）使用
 	root.PersistentFlags().String("server", "127.0.0.1:8848", "server address used by CLI subcommands")
 	root.PersistentFlags().String("token", "", "JWT token for auth-enabled servers (or MININACOS_TOKEN)")
-	root.AddCommand(newServerCmd(), newVersionCmd(), newConfigCmd(), newServiceCmd(), newUserCmd(), newStatusCmd())
+	root.AddCommand(newServerCmd(), newVersionCmd(), newConfigCmd(), newServiceCmd(), newUserCmd(),
+		newNamespaceCmd(), newStatusCmd())
 	return root
 }

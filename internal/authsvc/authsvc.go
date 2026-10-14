@@ -187,6 +187,24 @@ func (s *Service) Count() int {
 	return len(s.users)
 }
 
+// NamespaceUsed 是否有 operator/reader 用户的授权范围引用了该 namespace
+// （命名空间删除守卫用，design-m5 §1.3；admin 角色忽略 namespace，不算引用）。
+func (s *Service) NamespaceUsed(ns string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, u := range s.users {
+		if u.Role == RoleAdmin {
+			continue
+		}
+		for _, v := range u.Namespaces {
+			if v == ns {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Apply 实现 consensus.StateMachine：按 §6.1 幂等矩阵执行（upsert 覆盖、delete 不存在 no-op）。
 func (s *Service) Apply(cmd consensus.Command) error {
 	switch cmd.Type {

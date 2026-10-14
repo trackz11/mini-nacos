@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zelinw/mini-nacos/frontend"
 	"github.com/zelinw/mini-nacos/internal/authsvc"
 	"github.com/zelinw/mini-nacos/internal/config"
 	"github.com/zelinw/mini-nacos/internal/configsvc"
@@ -25,6 +26,7 @@ import (
 	"github.com/zelinw/mini-nacos/internal/consensus/standalone"
 	"github.com/zelinw/mini-nacos/internal/metrics"
 	"github.com/zelinw/mini-nacos/internal/naming"
+	"github.com/zelinw/mini-nacos/internal/nssvc"
 	"github.com/zelinw/mini-nacos/internal/raft"
 	"github.com/zelinw/mini-nacos/internal/server"
 	"github.com/zelinw/mini-nacos/internal/storage"
@@ -44,17 +46,19 @@ type app struct {
 	srv    *http.Server
 }
 
-// snapshotAgg 聚合三个状态机的全量导出/恢复（design-m3 §4.6）。
+// snapshotAgg 聚合四个状态机的全量导出/恢复（design-m3 §4.6 + design-m5 §1.1）。
 type snapshotAgg struct {
 	namingSvc *naming.Service
 	configSvc *configsvc.Service
 	authSvc   *authsvc.Service
+	nsSvc     *nssvc.Service
 }
 
 type snapshotPayload struct {
 	Naming []byte `json:"naming"`
 	Config []byte `json:"config"`
 	Auth   []byte `json:"auth,omitempty"`
+	NS     []byte `json:"ns,omitempty"`
 }
 
 func (a *snapshotAgg) Snapshot() ([]byte, error) {
@@ -74,6 +78,13 @@ func (a *snapshotAgg) Snapshot() ([]byte, error) {
 		}
 		p.Auth = aData
 	}
+	if a.nsSvc != nil {
+		nsData, err := a.nsSvc.SnapshotData()
+		if err != nil {
+			return nil, err
+		}
+		p.NS = nsData
+	}
 	return json.Marshal(p)
 }
 
@@ -91,6 +102,11 @@ func (a *snapshotAgg) Restore(data []byte) error {
 	if a.authSvc != nil && len(p.Auth) > 0 {
 		if err := a.authSvc.RestoreData(p.Auth); err != nil {
 			return fmt.Errorf("restore auth: %w", err)
+		}
+	}
+	if a.nsSvc != nil && len(p.NS) > 0 {
+		if err := a.nsSvc.RestoreData(p.NS); err != nil {
+			return fmt.Errorf("restore namespaces: %w", err)
 		}
 	}
 	return nil
@@ -115,6 +131,7 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 
 	svc := naming.New(cfg.Heartbeat, nil, logger)
 	cfgSvc := configsvc.New(logger)
+	nsSvc := nssvc.New(logger)
 
 	// 鉴权服务（--auth 关闭时也构造：状态机数据仍随日志复制，开关只影响请求层）
 	var authSvc *authsvc.Service
@@ -147,10 +164,12 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 		router.Register(consensus.CmdUpsertUser, authSvc)
 		router.Register(consensus.CmdDeleteUser, authSvc)
 	}
+	router.Register(consensus.CmdCreateNamespace, nsSvc)
+	router.Register(consensus.CmdDeleteNamespace, nsSvc)
 
 	var cons consensus.Consensus
 	var raftNode *raft.Node
-	snap := &snapshotAgg{namingSvc: svc, configSvc: cfgSvc, authSvc: authSvc}
+	snap := &snapshotAgg{namingSvc: svc, configSvc: cfgSvc, authSvc: authSvc, nsSvc: nsSvc}
 	if len(cfg.Cluster) == 0 {
 		// 单机模式：直通实现，行为与 M1/M2 一致
 		cons, err = standalone.New(cfg.NodeID, store, router)
@@ -190,6 +209,7 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 
 	svc.BindConsensus(cons)
 	cfgSvc.BindConsensus(cons)
+	nsSvc.BindConsensus(cons)
 	if authSvc != nil {
 		authSvc.BindConsensus(cons)
 	}
@@ -213,16 +233,19 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 		srv: &http.Server{
 			Addr: fmt.Sprintf(":%d", cfg.Port),
 			Handler: server.New(server.Options{
-				Naming:      svc,
-				Config:      cfgSvc,
-				Auth:        authSvc,
-				NodeID:      cfg.NodeID,
-				WSHandler:   gw.Handler(),
-				RaftHandler: raftHandler,
-				Cluster:     clusterInfo,
-				Reader:      reader,
-				Metrics:     metrics.Default,
-				Logger:      logger,
+				Naming:        svc,
+				Config:        cfgSvc,
+				Auth:          authSvc,
+				NS:            nsSvc,
+				NodeID:        cfg.NodeID,
+				WSHandler:     gw.Handler(),
+				RaftHandler:   raftHandler,
+				Cluster:       clusterInfo,
+				Subscriptions: gw,
+				ConsoleFS:     frontend.Dist(),
+				Reader:        reader,
+				Metrics:       metrics.Default,
+				Logger:        logger,
 			}),
 			ReadHeaderTimeout: 5 * time.Second,
 		},

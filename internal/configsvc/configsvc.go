@@ -601,3 +601,6 @@ func digestHex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
+
+// DigestOf 计算内容的 SHA-256 指纹（导入流程判重用，design-m5 §2.2）。
+func DigestOf(content string) string { return digestHex(content) }
