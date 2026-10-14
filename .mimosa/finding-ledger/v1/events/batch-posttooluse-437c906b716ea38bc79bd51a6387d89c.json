@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "mimosa-finding-ledger-batch/v1",
+  "batchId": "posttooluse-437c906b716ea38bc79bd51a6387d89c",
+  "runId": null,
+  "runStatus": "completed",
+  "coverage": {
+    "status": "complete",
+    "reasons": []
+  },
+  "source": {
+    "component": "zcode-hook",
+    "operationId": "PostToolUse"
+  },
+  "revision": null,
+  "diffHash": null,
+  "rulesVersion": null,
+  "sessionHash": "f142d7fb096989ac7363744a37ae97361f59bda60d1f9ad0894654a8e35dab81",
+  "reportRef": null,
+  "events": [
+    {
+      "eventId": "hook-7b2b09791f2487dc16a3069f3c6c6aea",
+      "findingId": "mimosa-4a48e8b66ab6d7cd4b1bc307",
+      "type": "static_fix_verified",
+      "at": "2026-10-14T09:56:01.798Z",
+      "identity": {
+        "projectRelativeFile": "internal/configsvc/configsvc.go",
+        "ruleId": "security",
+        "codeEvidenceHash": "491b6bfb5a3368920c05bb56e1d5a282fb49658a007af70de1ee042d15329055",
+        "confidence": "stable"
+      },
+      "scope": "direct",
+      "line": 234,
+      "endLine": 234,
+      "reasonCode": "static_rescan_passed",
+      "reportedToAgent": false,
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "observed",
+        "producer": "deterministic",
+        "evidenceHash": "491b6bfb5a3368920c05bb56e1d5a282fb49658a007af70de1ee042d15329055"
+      },
+      "sequence": 0
+    }
+  ],
+  "observedFindingIds": [],
+  "verifiedFiles": [],
+  "recordedAt": "2026-10-14T09:56:02.013Z"
+}

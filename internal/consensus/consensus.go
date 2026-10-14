@@ -29,6 +29,9 @@ const (
 	// M5：命名空间命令（design-m5 §1），由 nssvc 应用
 	CmdCreateNamespace CommandType = "CreateNamespace"
 	CmdDeleteNamespace CommandType = "DeleteNamespace"
+	// M6：服务级元数据与权重热调命令（design-m6 §1），由 naming 应用
+	CmdUpdateService        CommandType = "UpdateService"
+	CmdUpdateInstanceWeight CommandType = "UpdateInstanceWeight"
 	// CmdNoop Raft Leader 上任时写入的占位命令（使先前 term 的条目可被提交）；
 	// 由 Router 内部消化，不分发到业务状态机。
 	CmdNoop CommandType = "Noop"

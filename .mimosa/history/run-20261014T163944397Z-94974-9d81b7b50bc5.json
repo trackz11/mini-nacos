@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "mimosa-finding-history/v1",
+  "runId": "20261014T163944397Z-94974-9d81b7b50bc5",
+  "runStatus": "inconclusive",
+  "errors": [
+    "candidate-select:frontend/src/main.tsx: candidate_limit_exceeded: 15 changed reviewable file(s) were not scanned because the limit is 20",
+    "baseline-read:internal/nssvc/nssvc.go: baseline_snapshot_unreadable: file is missing from task baseline",
+    "baseline-read:internal/nssvc/nssvc_test.go: baseline_snapshot_unreadable: file is missing from task baseline",
+    "baseline-read:frontend/package-lock.json: baseline_snapshot_unreadable: file is missing from task baseline",
+    "baseline-read:frontend/package.json: baseline_snapshot_unreadable: file is missing from task baseline",
+    "baseline-read:frontend/vite.config.ts: baseline_snapshot_unreadable: file is missing from task baseline",
+    "baseline-read:frontend/src/App.tsx: baseline_snapshot_unreadable: file is missing from task baseline",
+    "baseline-read:frontend/src/api.ts: baseline_snapshot_unreadable: file is missing from task baseline",
+    "baseline-read:frontend/src/format.ts: baseline_snapshot_unreadable: file is missing from task baseline"
+  ],
+  "target": ".",
+  "revision": "81a515fb1a96c3fa30adb78727de44d2d846a6f0",
+  "diffHash": "4d893537abaf26b284b75eec8e5e2ec5d6ae7aa73990dd320b8fa065430c693b",
+  "rulesVersion": "unavailable",
+  "recordedAt": "2026-10-14T16:39:44.397Z",
+  "timing": {
+    "startedAt": "2026-10-14T16:39:43.476Z",
+    "completedAt": "2026-10-14T16:39:44.397Z",
+    "durationMs": 921
+  },
+  "tokens": {
+    "input": 0,
+    "output": 0,
+    "total": 0,
+    "modelCalls": 0,
+    "measurement": "known-zero"
+  },
+  "findings": {
+    "total": 8,
+    "bySeverity": {
+      "low": 8
+    },
+    "byStatus": {
+      "candidate": 8
+    }
+  },
+  "coverage": {
+    "status": "partial",
+    "reasonCounts": {
+      "candidate_limit_exceeded": 1,
+      "baseline_snapshot_unreadable": 8,
+      "project_check_failed": 9
+    }
+  },
+  "evidenceBoundary": "static_only",
+  "immutableReport": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974-20261014T163944397Z-94974-9d81b7b50bc5.json"
+}

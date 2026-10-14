@@ -1,0 +1,164 @@
+{
+  "schemaVersion": "mimosa-finding-ledger-batch/v1",
+  "batchId": "stop-20261014T114046942Z-80079-1f914b650b23",
+  "runId": "20261014T114046942Z-80079-1f914b650b23",
+  "runStatus": "inconclusive",
+  "coverage": {
+    "status": "partial",
+    "reasons": [
+      {
+        "code": "candidate_limit_exceeded",
+        "stage": "candidate-select",
+        "target": "internal/ws/ws_test.go",
+        "detail": "12 changed reviewable file(s) were not scanned because the limit is 20",
+        "affectsCompletion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "candidate-select",
+        "target": "internal/ws/ws_test.go",
+        "detail": "candidate_limit_exceeded: 12 changed reviewable file(s) were not scanned because the limit is 20",
+        "affectsCompletion": true
+      }
+    ]
+  },
+  "source": {
+    "component": "zcode-hook",
+    "operationId": "Stop"
+  },
+  "revision": "8bd085fcf157ee3965611e8a0bb6a2f0abed304d",
+  "diffHash": "ab78fd8106be291c071aa40f1e9a5ab4550fae80f21966cc8248fc759fe541d6",
+  "rulesVersion": "unavailable",
+  "sessionHash": "f142d7fb096989ac7363744a37ae97361f59bda60d1f9ad0894654a8e35dab81",
+  "reportRef": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974-20261014T114046942Z-80079-1f914b650b23.json",
+  "events": [
+    {
+      "eventId": "hook-795d19b290456074003f3e479f59a443",
+      "findingId": "mimosa-b0654166e4509fec469635e4",
+      "type": "finding_observed",
+      "at": "2026-10-14T11:31:16.071Z",
+      "identity": {
+        "projectRelativeFile": "scripts/accept-m3.sh",
+        "ruleId": "security",
+        "codeEvidenceHash": "1f4530d81e52007c8b0d609ffef898cba47c46404c007fc49903df9033e77cd6",
+        "confidence": "stable"
+      },
+      "scope": "direct",
+      "line": 17,
+      "endLine": 17,
+      "reasonCode": "advisory",
+      "reportedToAgent": true,
+      "evidence": {
+        "kind": "source",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "evidenceHash": "1f4530d81e52007c8b0d609ffef898cba47c46404c007fc49903df9033e77cd6"
+      },
+      "sequence": 0
+    }
+  ],
+  "observedFindingIds": [],
+  "verifiedFiles": [
+    {
+      "file": "internal/consensus/consensus.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/storage/logstore.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/consensus/standalone/standalone.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/storage/logstore_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/consensus/standalone/standalone_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/bootstrap/bootstrap.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/configsvc/configsvc_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/consensus/router.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/raft/rpc.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/raft/raft.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/raft/raft_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/naming/lease.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/naming/registry.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/naming/service.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/configsvc/configsvc.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/server/server.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/server/server_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/config/config.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/ws/gateway.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/config/config_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    }
+  ],
+  "recordedAt": "2026-10-14T11:40:47.151Z"
+}

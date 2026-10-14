@@ -1,0 +1,1009 @@
+{
+  "schema_version": "mimosa-task-review/v2",
+  "run_id": "20261014T163944397Z-94974-9d81b7b50bc5",
+  "run_status": "inconclusive",
+  "errors": [
+    {
+      "stage": "candidate-select",
+      "target": "frontend/src/main.tsx",
+      "reason": "candidate_limit_exceeded: 15 changed reviewable file(s) were not scanned because the limit is 20"
+    },
+    {
+      "stage": "baseline-read",
+      "target": "internal/nssvc/nssvc.go",
+      "reason": "baseline_snapshot_unreadable: file is missing from task baseline"
+    },
+    {
+      "stage": "baseline-read",
+      "target": "internal/nssvc/nssvc_test.go",
+      "reason": "baseline_snapshot_unreadable: file is missing from task baseline"
+    },
+    {
+      "stage": "baseline-read",
+      "target": "frontend/package-lock.json",
+      "reason": "baseline_snapshot_unreadable: file is missing from task baseline"
+    },
+    {
+      "stage": "baseline-read",
+      "target": "frontend/package.json",
+      "reason": "baseline_snapshot_unreadable: file is missing from task baseline"
+    },
+    {
+      "stage": "baseline-read",
+      "target": "frontend/vite.config.ts",
+      "reason": "baseline_snapshot_unreadable: file is missing from task baseline"
+    },
+    {
+      "stage": "baseline-read",
+      "target": "frontend/src/App.tsx",
+      "reason": "baseline_snapshot_unreadable: file is missing from task baseline"
+    },
+    {
+      "stage": "baseline-read",
+      "target": "frontend/src/api.ts",
+      "reason": "baseline_snapshot_unreadable: file is missing from task baseline"
+    },
+    {
+      "stage": "baseline-read",
+      "target": "frontend/src/format.ts",
+      "reason": "baseline_snapshot_unreadable: file is missing from task baseline"
+    }
+  ],
+  "coverage": {
+    "schema_version": "mimosa-hook-coverage/v1",
+    "status": "partial",
+    "scope": "hook_observed_diff",
+    "baseline": {
+      "complete": true,
+      "captured_files": 76,
+      "candidate_limit": 5000,
+      "truncated": false,
+      "enumeration_error_count": 0,
+      "snapshot_error_count": 0,
+      "compensated_target_count": 12
+    },
+    "change_tracking": {
+      "touched_observed": 12,
+      "touched_retained": 12,
+      "truncated": false,
+      "bash_mutation": true,
+      "bash_discovered": 35,
+      "bash_discovery_limit": 80,
+      "bash_discovery_truncated": false
+    },
+    "candidates": {
+      "eligible_files": 35,
+      "selected_files": 20,
+      "limit": 20,
+      "truncated": true
+    },
+    "scanning": {
+      "required_files": 18,
+      "scanned_files": 18,
+      "skipped_files": 0,
+      "failed_files": 0,
+      "project_checks_required": 1,
+      "project_checks_completed": 1
+    },
+    "notification": {
+      "eligible_findings": 8,
+      "detailed_findings": 0,
+      "detail_limit": 3,
+      "truncated": true
+    },
+    "reason_counts": {
+      "candidate_limit_exceeded": 1,
+      "baseline_snapshot_unreadable": 8,
+      "project_check_failed": 9
+    },
+    "reasons": [
+      {
+        "code": "candidate_limit_exceeded",
+        "stage": "candidate-select",
+        "target": "frontend/src/main.tsx",
+        "detail": "15 changed reviewable file(s) were not scanned because the limit is 20",
+        "affects_completion": true
+      },
+      {
+        "code": "baseline_snapshot_unreadable",
+        "stage": "baseline-read",
+        "target": "internal/nssvc/nssvc.go",
+        "detail": "file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "baseline_snapshot_unreadable",
+        "stage": "baseline-read",
+        "target": "internal/nssvc/nssvc_test.go",
+        "detail": "file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "baseline_snapshot_unreadable",
+        "stage": "baseline-read",
+        "target": "frontend/package-lock.json",
+        "detail": "file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "baseline_snapshot_unreadable",
+        "stage": "baseline-read",
+        "target": "frontend/package.json",
+        "detail": "file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "baseline_snapshot_unreadable",
+        "stage": "baseline-read",
+        "target": "frontend/vite.config.ts",
+        "detail": "file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "baseline_snapshot_unreadable",
+        "stage": "baseline-read",
+        "target": "frontend/src/App.tsx",
+        "detail": "file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "baseline_snapshot_unreadable",
+        "stage": "baseline-read",
+        "target": "frontend/src/api.ts",
+        "detail": "file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "baseline_snapshot_unreadable",
+        "stage": "baseline-read",
+        "target": "frontend/src/format.ts",
+        "detail": "file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "candidate-select",
+        "target": "frontend/src/main.tsx",
+        "detail": "candidate_limit_exceeded: 15 changed reviewable file(s) were not scanned because the limit is 20",
+        "affects_completion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "baseline-read",
+        "target": "internal/nssvc/nssvc.go",
+        "detail": "baseline_snapshot_unreadable: file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "baseline-read",
+        "target": "internal/nssvc/nssvc_test.go",
+        "detail": "baseline_snapshot_unreadable: file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "baseline-read",
+        "target": "frontend/package-lock.json",
+        "detail": "baseline_snapshot_unreadable: file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "baseline-read",
+        "target": "frontend/package.json",
+        "detail": "baseline_snapshot_unreadable: file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "baseline-read",
+        "target": "frontend/vite.config.ts",
+        "detail": "baseline_snapshot_unreadable: file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "baseline-read",
+        "target": "frontend/src/App.tsx",
+        "detail": "baseline_snapshot_unreadable: file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "baseline-read",
+        "target": "frontend/src/api.ts",
+        "detail": "baseline_snapshot_unreadable: file is missing from task baseline",
+        "affects_completion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "baseline-read",
+        "target": "frontend/src/format.ts",
+        "detail": "baseline_snapshot_unreadable: file is missing from task baseline",
+        "affects_completion": true
+      }
+    ],
+    "reasons_truncated": false
+  },
+  "generated_at": "2026-10-14T16:39:44.397Z",
+  "session_id": "sess_f2e71711-f2db-4de7-9f83-10265365e974",
+  "target": ".",
+  "revision": "81a515fb1a96c3fa30adb78727de44d2d846a6f0",
+  "rules_version": "unavailable",
+  "diff_hash": "4d893537abaf26b284b75eec8e5e2ec5d6ae7aa73990dd320b8fa065430c693b",
+  "diff": {
+    "algorithm": "sha256",
+    "changed_file_count": 20,
+    "changed_files": [
+      {
+        "file": "frontend/embed.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 23
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "df9121a2d0687b6a7eac68b349a54f770d5100e41292756acb1944ac862008ac"
+      },
+      {
+        "file": "frontend/package-lock.json",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 1792
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "fb38dc98e3bf3ea22982b3521fb861d62cbce41d9c334c48f208b61a287e7a60"
+      },
+      {
+        "file": "frontend/package.json",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 23
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "9d5f99e08c944c981042fa5e206116be94d9534808cddcdabe69c042191144c6"
+      },
+      {
+        "file": "frontend/src/api.ts",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 136
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "96127bd5a0a14cdf7fa4ca68486fa3b41b0985e09f73bb1c8e0078e5b6639468"
+      },
+      {
+        "file": "frontend/src/App.tsx",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 86
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "02aaca43ee9875c5fa2cfc184fb6ed99eb848d79464311cfc0f2a4ac2279e0c0"
+      },
+      {
+        "file": "frontend/src/format.ts",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 21
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "0466114c186d4d37f6d6f4d66111be72fc57fbdfd28266ebcae6ccd7cfb797e7"
+      },
+      {
+        "file": "frontend/vite.config.ts",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 15
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "24ad4bbc69978a39f4bf0b4aab489a2300c5f30642543242da8a03983ecc2f15"
+      },
+      {
+        "file": "internal/authsvc/authsvc.go",
+        "ranges": [
+          {
+            "start": 190,
+            "end": 207
+          }
+        ],
+        "before_hash": "8fc8d0f7d50d34cfd9b2ea5a0a07a900540e42c5861a96b989bdf32e75c44455",
+        "after_hash": "555ac4f382fcdbb00cf9d4df7b70758cf99f1a697d64ca929c19a8cdbf2678d7"
+      },
+      {
+        "file": "internal/bootstrap/bootstrap.go",
+        "ranges": [
+          {
+            "start": 21,
+            "end": 21
+          },
+          {
+            "start": 29,
+            "end": 29
+          },
+          {
+            "start": 49,
+            "end": 49
+          },
+          {
+            "start": 54,
+            "end": 54
+          },
+          {
+            "start": 61,
+            "end": 61
+          },
+          {
+            "start": 81,
+            "end": 87
+          },
+          {
+            "start": 107,
+            "end": 111
+          },
+          {
+            "start": 134,
+            "end": 134
+          },
+          {
+            "start": 167,
+            "end": 168
+          },
+          {
+            "start": 172,
+            "end": 172
+          },
+          {
+            "start": 212,
+            "end": 212
+          },
+          {
+            "start": 236,
+            "end": 248
+          }
+        ],
+        "before_hash": "d11cd5065b794a47945e0a16b4f2add330d2bd4c009e652edde106e10c06417e",
+        "after_hash": "e553b7b7772c9da3a95cf30f5cf25acb66debdeeac36fa0f36e5b732a59a9927"
+      },
+      {
+        "file": "internal/bootstrap/m3_test.go",
+        "ranges": [
+          {
+            "start": 55,
+            "end": 73
+          }
+        ],
+        "before_hash": "3eec9f3a6eae5e2c239aa62cc8d1cccc20657e1df901a693f14c4f3cce350163",
+        "after_hash": "52e464c1dbde64f802318437f576a6e310368c16dcbbbba068afcd6486fa8ab8"
+      },
+      {
+        "file": "internal/cmd/config.go",
+        "ranges": [
+          {
+            "start": 4,
+            "end": 4
+          },
+          {
+            "start": 21,
+            "end": 90
+          }
+        ],
+        "before_hash": "b6b98a5658f95024c3fb5467ad24d061f3eeb2f55e8c546da0472cc85b545f81",
+        "after_hash": "b7531a18df1aa735c24b1062c8f2b6605e273758da44e526c89b944e990953a8"
+      },
+      {
+        "file": "internal/cmd/namespace.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 106
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "08a3912778e4aa0b826adf632390123893f2b54da8248348abdc18875e78c13d"
+      },
+      {
+        "file": "internal/cmd/root.go",
+        "ranges": [
+          {
+            "start": 27,
+            "end": 28
+          }
+        ],
+        "before_hash": "2a4dc482b0516c193dda4ed9bc03a2e6e5fb90c4c44941890f0788486404e33f",
+        "after_hash": "5702cdf5597eb32385db858ea2dbcb3405ac9c282332160373914c37a4674807"
+      },
+      {
+        "file": "internal/configsvc/configsvc.go",
+        "ranges": [
+          {
+            "start": 604,
+            "end": 606
+          }
+        ],
+        "before_hash": "35df786dfdd801f92baeb8a56984b7982f8c6542f9a3ed4e6fe596a37be31981",
+        "after_hash": "70c587dce9d2e5eea10587fa65156a500376d1c24ece8424f74353543f5a84b3"
+      },
+      {
+        "file": "internal/consensus/consensus.go",
+        "ranges": [
+          {
+            "start": 29,
+            "end": 31
+          }
+        ],
+        "before_hash": "c13b6a913ffd1fb4dc29f0ed8b55b7c32c686018e296c15aea9359e43930a423",
+        "after_hash": "dcee32b7933f88e80d7c84d871bb6fd99c8f8644a6e349edb1e66f66418dca69"
+      },
+      {
+        "file": "internal/nssvc/nssvc_test.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 226
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "478fa8cde4a7db237ddb608ac1f96c913357790070831b37980e13027121f4fb"
+      },
+      {
+        "file": "internal/nssvc/nssvc.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 219
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "6f5b0072d16bcc310399c1e9d74018c0475b7bb0bed8c687361b5a90c21037fb"
+      },
+      {
+        "file": "internal/server/server_test.go",
+        "ranges": [
+          {
+            "start": 9,
+            "end": 9
+          },
+          {
+            "start": 15,
+            "end": 15
+          },
+          {
+            "start": 25,
+            "end": 25
+          },
+          {
+            "start": 465,
+            "end": 599
+          }
+        ],
+        "before_hash": "f0d529f34d4f936877aac47176b008e6911f1b9f572310013517ca13aa1dc711",
+        "after_hash": "0bccc23d5931505d41458e40d898f62c878bc69da638ccde7501744c77446e7f"
+      },
+      {
+        "file": "internal/server/server.go",
+        "ranges": [
+          {
+            "start": 14,
+            "end": 14
+          },
+          {
+            "start": 18,
+            "end": 18
+          },
+          {
+            "start": 29,
+            "end": 29
+          },
+          {
+            "start": 56,
+            "end": 60
+          },
+          {
+            "start": 63,
+            "end": 75
+          },
+          {
+            "start": 87,
+            "end": 88
+          },
+          {
+            "start": 102,
+            "end": 103
+          },
+          {
+            "start": 111,
+            "end": 115
+          },
+          {
+            "start": 117,
+            "end": 119
+          },
+          {
+            "start": 130,
+            "end": 134
+          },
+          {
+            "start": 220,
+            "end": 224
+          },
+          {
+            "start": 924,
+            "end": 1138
+          },
+          {
+            "start": 1142,
+            "end": 1142
+          },
+          {
+            "start": 1144,
+            "end": 1144
+          },
+          {
+            "start": 1158,
+            "end": 1179
+          },
+          {
+            "start": 1242,
+            "end": 1242
+          },
+          {
+            "start": 1246,
+            "end": 1247
+          }
+        ],
+        "before_hash": "2337ab5f8a7c64b87b1ea5e2da2ac12ff8d026560109fb878ea0fa4af440de7e",
+        "after_hash": "3f565a5506d1c6ec4ec7e6270a28c531866d6ca04cb5ff9f85921ad3156d555f"
+      },
+      {
+        "file": "internal/ws/gateway.go",
+        "ranges": [
+          {
+            "start": 12,
+            "end": 13
+          },
+          {
+            "start": 325,
+            "end": 394
+          }
+        ],
+        "before_hash": "b62b4fc1534701b96a3100205a1ac61895e5982d6a6cf959f702d59ea5f96251",
+        "after_hash": "9ce58765307f9226f202ed21cd1e30daac101607cdea48d6daa85718cd30141f"
+      }
+    ]
+  },
+  "timing": {
+    "started_at": "2026-10-14T16:39:43.476Z",
+    "completed_at": "2026-10-14T16:39:44.397Z",
+    "duration_ms": 921,
+    "measurement": "hook_wall_clock"
+  },
+  "tokens": {
+    "input": 0,
+    "output": 0,
+    "total": 0,
+    "model_calls": 0,
+    "measurement": "known-zero"
+  },
+  "telemetry": {
+    "schemaVersion": "mimosa-gate-telemetry/v1",
+    "profile": "gate",
+    "operation": "Stop",
+    "outcome": "partial/INCONCLUSIVE",
+    "latencyMs": 921,
+    "peakMemoryBytes": 223510528,
+    "memoryMeasurement": "max-observed-process-rss",
+    "scannedFiles": 18,
+    "cache": {
+      "hits": 0,
+      "misses": 0,
+      "measurement": "not-applicable"
+    },
+    "denyCount": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0,
+      "modelCalls": 0,
+      "measurement": "known-zero"
+    }
+  },
+  "finding_count": 8,
+  "rewake_finding_count": 0,
+  "evidence_boundary": {
+    "scan": "candidate",
+    "static_fix_verification": "observed_static_only",
+    "runtime_verification": "not_performed"
+  },
+  "finding_events": [
+    {
+      "finding_id": "mimosa-1fcc96ec159457e9916e2141",
+      "file": "frontend/package.json",
+      "line": 12,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "status": "candidate",
+      "decision": "observe",
+      "at": "2026-10-14T16:39:44.397Z",
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "bd12df8fa4a7f551336decde6528a1803a5e91e5590a3ec4913b9c05d7536dd8",
+        "runtime_oracle": false
+      }
+    },
+    {
+      "finding_id": "mimosa-e4f2a9dce88e712d8d9dd7ff",
+      "file": "frontend/package.json",
+      "line": 13,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "status": "candidate",
+      "decision": "observe",
+      "at": "2026-10-14T16:39:44.397Z",
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "42aa4759c98c8b07c5186b93247d7f7a20c5347ab091d5b7f58d7d2939f2552a",
+        "runtime_oracle": false
+      }
+    },
+    {
+      "finding_id": "mimosa-fbfe9647253597682f4bd563",
+      "file": "frontend/package.json",
+      "line": 14,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "status": "candidate",
+      "decision": "observe",
+      "at": "2026-10-14T16:39:44.397Z",
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "a102981f1c6518e74a3e74aacf5db7f7b781cb0eea17df1dddd5582f13c3565f",
+        "runtime_oracle": false
+      }
+    },
+    {
+      "finding_id": "mimosa-1e8ce233eaa8f64ccae98bf6",
+      "file": "frontend/package.json",
+      "line": 17,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "status": "candidate",
+      "decision": "observe",
+      "at": "2026-10-14T16:39:44.397Z",
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "f488f6c29ac1c49d4470c2d4bffeb217e4d20ef1f9f15ebf3ccbf1a542cdec35",
+        "runtime_oracle": false
+      }
+    },
+    {
+      "finding_id": "mimosa-71242226e74fcdd667aa4119",
+      "file": "frontend/package.json",
+      "line": 18,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "status": "candidate",
+      "decision": "observe",
+      "at": "2026-10-14T16:39:44.397Z",
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "45d661c6b37adc1b935550fa994174d8a45c88adf9c29b970af2bfe93d8fad67",
+        "runtime_oracle": false
+      }
+    },
+    {
+      "finding_id": "mimosa-c9c5aacea904d9b226108861",
+      "file": "frontend/package.json",
+      "line": 19,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "status": "candidate",
+      "decision": "observe",
+      "at": "2026-10-14T16:39:44.397Z",
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "d3c69b36a2ba6c22fa8fac8c627d7c13cb4beeea52ae0b9d265b4c56d904c721",
+        "runtime_oracle": false
+      }
+    },
+    {
+      "finding_id": "mimosa-6d71cd9b6fa1554f572183a9",
+      "file": "frontend/package.json",
+      "line": 20,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "status": "candidate",
+      "decision": "observe",
+      "at": "2026-10-14T16:39:44.397Z",
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "3b932325df1176fd46a9312fff760e0f93e7b304ce05ee76b5eba9591ad86398",
+        "runtime_oracle": false
+      }
+    },
+    {
+      "finding_id": "mimosa-643368f1d371bcab83ba04db",
+      "file": "frontend/package.json",
+      "line": 7,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "status": "candidate",
+      "decision": "observe",
+      "at": "2026-10-14T16:39:44.397Z",
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "440d1e61e76aefab8083de83072bbbab019961c2c921d6d2cb70a3f7dc7a4064",
+        "runtime_oracle": false
+      }
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "mimosa-1fcc96ec159457e9916e2141",
+      "file": "frontend/package.json",
+      "line": 12,
+      "end_line": 12,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "kind": "semgrep",
+      "advisory": false,
+      "status": "candidate",
+      "evidence_boundary": "candidate",
+      "evidence": [
+        {
+          "kind": "static_scan",
+          "boundary": "candidate",
+          "producer": "deterministic",
+          "source": "semgrep",
+          "file": "frontend/package.json",
+          "line": 12,
+          "evidence_hash": "bd12df8fa4a7f551336decde6528a1803a5e91e5590a3ec4913b9c05d7536dd8",
+          "runtime_oracle": false
+        }
+      ],
+      "already_reported_to_agent": false,
+      "selected_for_rewake": false
+    },
+    {
+      "finding_id": "mimosa-e4f2a9dce88e712d8d9dd7ff",
+      "file": "frontend/package.json",
+      "line": 13,
+      "end_line": 13,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "kind": "semgrep",
+      "advisory": false,
+      "status": "candidate",
+      "evidence_boundary": "candidate",
+      "evidence": [
+        {
+          "kind": "static_scan",
+          "boundary": "candidate",
+          "producer": "deterministic",
+          "source": "semgrep",
+          "file": "frontend/package.json",
+          "line": 13,
+          "evidence_hash": "42aa4759c98c8b07c5186b93247d7f7a20c5347ab091d5b7f58d7d2939f2552a",
+          "runtime_oracle": false
+        }
+      ],
+      "already_reported_to_agent": false,
+      "selected_for_rewake": false
+    },
+    {
+      "finding_id": "mimosa-fbfe9647253597682f4bd563",
+      "file": "frontend/package.json",
+      "line": 14,
+      "end_line": 14,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "kind": "semgrep",
+      "advisory": false,
+      "status": "candidate",
+      "evidence_boundary": "candidate",
+      "evidence": [
+        {
+          "kind": "static_scan",
+          "boundary": "candidate",
+          "producer": "deterministic",
+          "source": "semgrep",
+          "file": "frontend/package.json",
+          "line": 14,
+          "evidence_hash": "a102981f1c6518e74a3e74aacf5db7f7b781cb0eea17df1dddd5582f13c3565f",
+          "runtime_oracle": false
+        }
+      ],
+      "already_reported_to_agent": false,
+      "selected_for_rewake": false
+    },
+    {
+      "finding_id": "mimosa-1e8ce233eaa8f64ccae98bf6",
+      "file": "frontend/package.json",
+      "line": 17,
+      "end_line": 17,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "kind": "semgrep",
+      "advisory": false,
+      "status": "candidate",
+      "evidence_boundary": "candidate",
+      "evidence": [
+        {
+          "kind": "static_scan",
+          "boundary": "candidate",
+          "producer": "deterministic",
+          "source": "semgrep",
+          "file": "frontend/package.json",
+          "line": 17,
+          "evidence_hash": "f488f6c29ac1c49d4470c2d4bffeb217e4d20ef1f9f15ebf3ccbf1a542cdec35",
+          "runtime_oracle": false
+        }
+      ],
+      "already_reported_to_agent": false,
+      "selected_for_rewake": false
+    },
+    {
+      "finding_id": "mimosa-71242226e74fcdd667aa4119",
+      "file": "frontend/package.json",
+      "line": 18,
+      "end_line": 18,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "kind": "semgrep",
+      "advisory": false,
+      "status": "candidate",
+      "evidence_boundary": "candidate",
+      "evidence": [
+        {
+          "kind": "static_scan",
+          "boundary": "candidate",
+          "producer": "deterministic",
+          "source": "semgrep",
+          "file": "frontend/package.json",
+          "line": 18,
+          "evidence_hash": "45d661c6b37adc1b935550fa994174d8a45c88adf9c29b970af2bfe93d8fad67",
+          "runtime_oracle": false
+        }
+      ],
+      "already_reported_to_agent": false,
+      "selected_for_rewake": false
+    },
+    {
+      "finding_id": "mimosa-c9c5aacea904d9b226108861",
+      "file": "frontend/package.json",
+      "line": 19,
+      "end_line": 19,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "kind": "semgrep",
+      "advisory": false,
+      "status": "candidate",
+      "evidence_boundary": "candidate",
+      "evidence": [
+        {
+          "kind": "static_scan",
+          "boundary": "candidate",
+          "producer": "deterministic",
+          "source": "semgrep",
+          "file": "frontend/package.json",
+          "line": 19,
+          "evidence_hash": "d3c69b36a2ba6c22fa8fac8c627d7c13cb4beeea52ae0b9d265b4c56d904c721",
+          "runtime_oracle": false
+        }
+      ],
+      "already_reported_to_agent": false,
+      "selected_for_rewake": false
+    },
+    {
+      "finding_id": "mimosa-6d71cd9b6fa1554f572183a9",
+      "file": "frontend/package.json",
+      "line": 20,
+      "end_line": 20,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "kind": "semgrep",
+      "advisory": false,
+      "status": "candidate",
+      "evidence_boundary": "candidate",
+      "evidence": [
+        {
+          "kind": "static_scan",
+          "boundary": "candidate",
+          "producer": "deterministic",
+          "source": "semgrep",
+          "file": "frontend/package.json",
+          "line": 20,
+          "evidence_hash": "3b932325df1176fd46a9312fff760e0f93e7b304ce05ee76b5eba9591ad86398",
+          "runtime_oracle": false
+        }
+      ],
+      "already_reported_to_agent": false,
+      "selected_for_rewake": false
+    },
+    {
+      "finding_id": "mimosa-643368f1d371bcab83ba04db",
+      "file": "frontend/package.json",
+      "line": 7,
+      "end_line": 7,
+      "rule_id": "mimosa.supply.version-range",
+      "severity": "low",
+      "category": "manifest",
+      "kind": "semgrep",
+      "advisory": false,
+      "status": "candidate",
+      "evidence_boundary": "candidate",
+      "evidence": [
+        {
+          "kind": "static_scan",
+          "boundary": "candidate",
+          "producer": "deterministic",
+          "source": "semgrep",
+          "file": "frontend/package.json",
+          "line": 7,
+          "evidence_hash": "440d1e61e76aefab8083de83072bbbab019961c2c921d6d2cb70a3f7dc7a4064",
+          "runtime_oracle": false
+        }
+      ],
+      "already_reported_to_agent": false,
+      "selected_for_rewake": false
+    }
+  ],
+  "artifacts": {
+    "immutable_report": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974-20261014T163944397Z-94974-9d81b7b50bc5.json",
+    "latest_report": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974.json",
+    "history_summary": ".mimosa/history/run-20261014T163944397Z-94974-9d81b7b50bc5.json"
+  }
+}

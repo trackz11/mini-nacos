@@ -7,6 +7,7 @@
 | v1.0 | 2026-10-14 | zelin | 初版：自动化测试 → 验收脚本 → 手动功能/SDK/集群/认证/灰度，按序执行 |
 | v1.1 | 2026-10-14 | zelin | M4 增量：配置历史/回滚（§3.3）、SDK 鉴权与多地址（§4/§6）、/metrics 与线性一致读（§8） |
 | v1.2 | 2026-10-15 | zelin | M5 增量：命名空间管理、订阅查询、配置导入导出（§9）、Web 控制台（§9.4） |
+| v1.3 | 2026-10-15 | zelin | M6 增量：服务级元数据/防雪崩、权重热调、持久实例服务端探测（§10） |
 
 ---
 
@@ -40,7 +41,7 @@ make test
 |---|---|
 | storage | WAL 半行截断恢复、中部损坏拒启、分段、快照点提升、meta 持久化 |
 | raft | 选举、复制提交、Follower 重定向、kill Leader 重选、日志冲突回退、快照恢复、落后节点 InstallSnapshot 追平、ReadIndex 确认与拒绝 |
-| naming | Apply 幂等矩阵、TTL 时序、Beat 复活、事件排序与重放抑制、接管宽限 |
+| naming | Apply 幂等矩阵、TTL 时序、Beat 复活、事件排序与重放抑制、接管宽限、服务元数据/权重热调/防雪崩、持久实例与探测器翻转 |
 | configsvc | 发布/同内容 no-op/删除幂等、灰度三命令、快照导出恢复、历史记录与回滚、快照 v2 往返 |
 | authsvc | 登录/JWT 过期与篡改、权限矩阵、bootstrap token 一次性、恢复、命名空间引用查询 |
 | nssvc | 命名空间 CRUD 幂等矩阵、隐式 public 保护、快照往返 |
@@ -362,13 +363,71 @@ pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
 
 ---
 
-## 10. 进阶（可选）
+## 10. M6：服务元数据、权重热调与持久实例探测
+
+接 §3.1 的单机（18848）。探测观察用快速参数启动：
+
+```bash
+./bin/mini-nacos server --port 18848 --data-dir /tmp/m6test \
+  --probe-interval 1s --probe-timeout 500ms --probe-unhealthy-after 2 --log-level info &
+```
+
+### 10.1 服务级元数据与防雪崩
+
+```bash
+curl -s -X POST localhost:18848/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"order-svc","ip":"10.0.0.1","port":8081}' > /dev/null
+curl -s -X POST localhost:18848/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"order-svc","ip":"10.0.0.2","port":8082}' > /dev/null
+./bin/mini-nacos service update --server 127.0.0.1:18848 --service order-svc --protect-threshold 0.5
+./bin/mini-nacos service get    --server 127.0.0.1:18848 --service order-svc
+```
+
+| 步骤 | 预期 |
+|---|---|
+| ① service get | `protectThreshold 0.50`，instances 2 (healthy 2) |
+| ② 停止心跳等 16 秒（两实例都变不健康，ratio 0 < 0.5） | `instance/list?healthyOnly=true` 仍返回 **2 条**（防雪崩：宁给不健康实例也不给空列表） |
+| ③ threshold 改回 0（`--protect-threshold 0`）后重查 | healthyOnly 返回 0 条 |
+
+### 10.2 权重热调
+
+```bash
+./bin/mini-nacos service weight --server 127.0.0.1:18848 --service order-svc --ip 10.0.0.1 --port 8081 --weight 3
+./bin/mini-nacos service instances --server 127.0.0.1:18848 --service order-svc
+```
+
+**预期**：8081 的 weight=3.0 无需重注册；若有订阅者（examples/subscriber 或 demo），推送立即到达、Picker 加权轮询比例随之变化。未知实例 404、weight 越界 400。
+
+### 10.3 持久实例与服务端探测
+
+```bash
+# http 探测：指向一个真实存活 的 HTTP 端口（这里借用本机 8848 的控制台）
+curl -s -X POST localhost:18848/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"db-svc","ip":"127.0.0.1","port":8848,"persistent":true,"probe":"http"}'
+# tcp 探测：指向必然拒绝的端口
+curl -s -X POST localhost:18848/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"db-svc","ip":"127.0.0.1","port":1,"persistent":true}'
+./bin/mini-nacos service instances --server 127.0.0.1:18848 --service db-svc
+```
+
+| 步骤 | 预期 |
+|---|---|
+| ① 注册后立即查询 | 两条都 UP（探测尚未判死） |
+| ② 等 ~2-3 秒（interval 1s × after 2） | 127.0.0.1:1 变 **DOWN**（连续探测失败 → MarkUnhealthy 经 Raft）；8848 保持 UP |
+| ③ 持久实例不心跳也不摘除 | 等 35 秒后仍在列表（区别于临时实例的 30s TTL 摘除） |
+| ④ 对持久实例发 beat | `{"ok":true}`（no-op，兼容 SDK 心跳循环） |
+| ⑤ 健康翻转有推送 | 订阅者收到 db-svc 的 count/健康变化 |
+| ⑥ `service get db-svc` | persistent 2 |
+
+---
+
+## 11. 进阶（可选）
 
 - **WAL 半写恢复**：kill -9 server 后向 `data/wal/*.log` 末尾追加半行 JSON 再启动 → 正常恢复且该行被截断（单测 `TestLogStore_TornTail` 覆盖；手动复现：`echo -n '{"index":99' >> data/wal/00000001.log`）。
 - **中部损坏拒启**：把日志第 2 行改坏（保留第 3 行完好）再启动 → 报 `middle corruption` 拒绝启动。
 - **快照与慢消费者**：触发条件分别是写入 1 万条与订阅者停读 256 帧，手动构造成本高，由 `TestRaft_Snapshot*` / `TestConn_SlowConsumer` 覆盖，此处不手测。
 
-## 11. 覆盖对照表
+## 12. 覆盖对照表
 
 | 功能 | 自动化 | 手动章节 |
 |---|---|---|
@@ -383,9 +442,11 @@ pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
 | /metrics 与线性一致读 | metrics/server 单测 | §8 |
 | 命名空间/订阅/导入导出 | nssvc/server 单测 | §9.1–9.3 |
 | Web 控制台 | server 静态回退单测 + 前端 build | §9.4 |
-| 存储边界 | storage 单测 | §10 |
+| 服务元数据/防雪崩/权重热调 | naming/server 单测 | §10.1–10.2 |
+| 持久实例/服务端探测 | naming prober 单测 + server 单测 | §10.3 |
+| 存储边界 | storage 单测 | §11 |
 
-## 12. 常见问题
+## 13. 常见问题
 
 | 现象 | 处置 |
 |---|---|

@@ -462,6 +462,106 @@ func TestConfigHistoryAndRollback(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
 
+// ---------- M6：服务级元数据 / 权重热调 / 持久实例（design-m6） ----------
+
+func TestServiceInfoAndWeightEndpoints(t *testing.T) {
+	ts, svc, _ := newTestServer(t)
+	for _, port := range []int{8081, 8082, 8083} {
+		resp, _ := doJSON(t, http.MethodPost, ts.URL+"/v1/ns/instance", regBody("order-svc", "10.0.0.1", port))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+
+	// 服务信息：初始默认（threshold 0）+ 计数
+	resp, raw := doJSON(t, http.MethodGet, ts.URL+"/v1/ns/service?serviceName=order-svc", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var si serviceInfoResponse
+	require.NoError(t, json.Unmarshal([]byte(raw), &si))
+	require.Equal(t, float64(0), si.ProtectThreshold)
+	require.Equal(t, 3, si.Count)
+	require.Equal(t, 3, si.HealthyCount)
+
+	// 更新 threshold（带持久实例注册一并验证）
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/v1/ns/service",
+		map[string]any{"serviceName": "order-svc", "protectThreshold": 0.5, "metadata": map[string]string{"team": "core"}})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_, raw = doJSON(t, http.MethodGet, ts.URL+"/v1/ns/service?serviceName=order-svc", nil)
+	require.NoError(t, json.Unmarshal([]byte(raw), &si))
+	require.Equal(t, 0.5, si.ProtectThreshold)
+	require.Equal(t, "core", si.Metadata["team"])
+
+	// 越界 threshold 400；未知服务 GET 404
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/v1/ns/service",
+		map[string]any{"serviceName": "order-svc", "protectThreshold": 1.5})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodGet, ts.URL+"/v1/ns/service?serviceName=no-such", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	// 防雪崩：再标一个不健康（2 个 DOWN，ratio 1/3 < 0.5）→ healthyOnly 返回全部 3 条
+	cmd, err := consensus.NewCommand(consensus.CmdMarkUnhealthy, naming.HealthPayload{
+		Key: naming.InstanceKey{Namespace: "public", ServiceName: "order-svc", IP: "10.0.0.1", Port: 8082}, Healthy: false, Reason: "ttl",
+	})
+	require.NoError(t, err)
+	require.NoError(t, svc.Apply(cmd))
+	cmd, err = consensus.NewCommand(consensus.CmdMarkUnhealthy, naming.HealthPayload{
+		Key: naming.InstanceKey{Namespace: "public", ServiceName: "order-svc", IP: "10.0.0.1", Port: 8083}, Healthy: false, Reason: "ttl",
+	})
+	require.NoError(t, err)
+	require.NoError(t, svc.Apply(cmd))
+	_, raw = doJSON(t, http.MethodGet, ts.URL+"/v1/ns/instance/list?serviceName=order-svc&healthyOnly=true", nil)
+	var lr instanceListResponse
+	require.NoError(t, json.Unmarshal([]byte(raw), &lr))
+	require.Equal(t, 3, lr.Count, "protectThreshold must return all instances to prevent avalanche")
+	_, raw = doJSON(t, http.MethodGet, ts.URL+"/v1/ns/instance/list?serviceName=order-svc", nil)
+	require.NoError(t, json.Unmarshal([]byte(raw), &lr))
+	require.Equal(t, 3, lr.Count)
+
+	// 权重热调：改 8081 权重 → 列表可见；未知实例 404；越界 400
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/v1/ns/instance/weight",
+		map[string]any{"serviceName": "order-svc", "ip": "10.0.0.1", "port": 8081, "weight": 2.5})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_, raw = doJSON(t, http.MethodGet, ts.URL+"/v1/ns/instance/list?serviceName=order-svc", nil)
+	require.NoError(t, json.Unmarshal([]byte(raw), &lr))
+	for _, in := range lr.Instances {
+		if in.Port == 8081 {
+			require.Equal(t, 2.5, in.Weight)
+			require.False(t, in.Persistent)
+		}
+	}
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/v1/ns/instance/weight",
+		map[string]any{"serviceName": "order-svc", "ip": "10.9.9.9", "port": 1, "weight": 1})
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/v1/ns/instance/weight",
+		map[string]any{"serviceName": "order-svc", "ip": "10.0.0.1", "port": 8081, "weight": 0})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// TestPersistentInstanceRegister 持久实例注册：persistent 标志回显、probe 校验、Beat no-op。
+func TestPersistentInstanceRegister(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	resp, _ := doJSON(t, http.MethodPost, ts.URL+"/v1/ns/instance", map[string]any{
+		"serviceName": "db-svc", "ip": "127.0.0.1", "port": 8848, "persistent": true, "probe": "http",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	_, raw := doJSON(t, http.MethodGet, ts.URL+"/v1/ns/instance/list?serviceName=db-svc", nil)
+	var lr instanceListResponse
+	require.NoError(t, json.Unmarshal([]byte(raw), &lr))
+	require.Equal(t, 1, lr.Count)
+	require.True(t, lr.Instances[0].Persistent)
+	require.Equal(t, "http", lr.Instances[0].Probe)
+
+	// 非法 probe 400
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/ns/instance", map[string]any{
+		"serviceName": "db-svc", "ip": "127.0.0.1", "port": 1, "persistent": true, "probe": "grpc",
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	// Beat 持久实例：no-op 返回 200（SDK 心跳循环兼容）
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/v1/ns/beat", regBody("db-svc", "127.0.0.1", 8848))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
 // ---------- M5：命名空间 / 订阅 / 导入导出 / 控制台静态（design-m5） ----------
 
 // fakeSubs 订阅查询端点测试替身。
@@ -579,8 +679,8 @@ func TestConfigExportImport(t *testing.T) {
 
 func TestConsoleStatic(t *testing.T) {
 	console := fstest.MapFS{
-		"index.html":     &fstest.MapFile{Data: []byte("<html>console</html>")},
-		"assets/app.js":  &fstest.MapFile{Data: []byte("console.js")},
+		"index.html":    &fstest.MapFile{Data: []byte("<html>console</html>")},
+		"assets/app.js": &fstest.MapFile{Data: []byte("console.js")},
 	}
 	ts, _, _ := newM5Server(t, nil, console)
 

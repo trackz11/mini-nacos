@@ -25,6 +25,9 @@ const (
 	envLogLevel   = "MININACOS_LOG_LEVEL"
 	envAuth       = "MININACOS_AUTH"
 	envAuthSecret = "MININACOS_AUTH_SECRET"
+	envProbeIntvl = "MININACOS_PROBE_INTERVAL"
+	envProbeTout  = "MININACOS_PROBE_TIMEOUT"
+	envProbeFail  = "MININACOS_PROBE_UNHEALTHY_AFTER"
 )
 
 // Config 服务端全部启动配置。
@@ -46,6 +49,10 @@ type HeartbeatConfig struct {
 	LeaseTTL   time.Duration // 距最后一次心跳多久判不健康
 	EvictAfter time.Duration // 距最后一次心跳多久摘除
 	CheckEvery time.Duration // lease 巡检周期
+	// 持久实例服务端探测参数（M6，design-m6 §2.3）；零值由 naming 取默认 5s/2s/3。
+	ProbeInterval       time.Duration // 探测周期（仅 Leader 执行）
+	ProbeTimeout        time.Duration // 单次探测超时
+	ProbeUnhealthyAfter int           // 连续失败 N 次判不健康
 }
 
 // RegisterFlags 按 §4 flag 表把全部配置项注册到 fs；flag 默认值即配置默认值（单源）。
@@ -59,6 +66,9 @@ func RegisterFlags(fs *pflag.FlagSet) {
 	fs.String("lease-ttl", "15s", "mark instance unhealthy after this long without beat (Go duration)")
 	fs.String("evict-after", "30s", "evict instance after this long without beat (Go duration)")
 	fs.String("check-every", "1s", "lease sweep interval (Go duration)")
+	fs.String("probe-interval", "5s", "persistent-instance probe interval, leader only (Go duration)")
+	fs.String("probe-timeout", "2s", "per-probe timeout for tcp/http checks (Go duration)")
+	fs.String("probe-unhealthy-after", "3", "consecutive probe failures before marking unhealthy")
 	fs.String("log-level", "info", "log level: debug|info|warn|error")
 	fs.String("auth", "false", "enable JWT auth (M3)")
 	fs.String("auth-secret", "", "JWT secret; auto-generated and stored under data-dir if empty")
@@ -122,6 +132,22 @@ func Load(fs *pflag.FlagSet) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	probeInterval, err := resolveDuration(fs, "probe-interval", envProbeIntvl)
+	if err != nil {
+		return nil, err
+	}
+	probeTimeout, err := resolveDuration(fs, "probe-timeout", envProbeTout)
+	if err != nil {
+		return nil, err
+	}
+	probeFailStr, err := resolve(fs, "probe-unhealthy-after", envProbeFail)
+	if err != nil {
+		return nil, err
+	}
+	probeUnhealthyAfter, err := strconv.Atoi(probeFailStr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid probe-unhealthy-after %q: must be an integer", probeFailStr)
+	}
 	logLevel, err := resolve(fs, "log-level", envLogLevel)
 	if err != nil {
 		return nil, err
@@ -150,9 +176,12 @@ func Load(fs *pflag.FlagSet) (*Config, error) {
 		Auth:       auth,
 		AuthSecret: authSecret,
 		Heartbeat: HeartbeatConfig{
-			LeaseTTL:   leaseTTL,
-			EvictAfter: evictAfter,
-			CheckEvery: checkEvery,
+			LeaseTTL:            leaseTTL,
+			EvictAfter:          evictAfter,
+			CheckEvery:          checkEvery,
+			ProbeInterval:       probeInterval,
+			ProbeTimeout:        probeTimeout,
+			ProbeUnhealthyAfter: probeUnhealthyAfter,
 		},
 	}
 	if err := cfg.validate(); err != nil {
@@ -183,6 +212,16 @@ func (c *Config) validate() error {
 	}
 	if c.Heartbeat.CheckEvery <= 0 {
 		return fmt.Errorf("invalid check-every %s: must be > 0", c.Heartbeat.CheckEvery)
+	}
+	// 探测参数：0 值交给 naming 取默认，显式给了才校验（interval=0 且 timeout=0 且 after=0 = 全缺省）
+	if c.Heartbeat.ProbeInterval != 0 && c.Heartbeat.ProbeInterval < 100*time.Millisecond {
+		return fmt.Errorf("invalid probe-interval %s: must be >= 100ms", c.Heartbeat.ProbeInterval)
+	}
+	if c.Heartbeat.ProbeTimeout != 0 && c.Heartbeat.ProbeTimeout < 100*time.Millisecond {
+		return fmt.Errorf("invalid probe-timeout %s: must be >= 100ms", c.Heartbeat.ProbeTimeout)
+	}
+	if c.Heartbeat.ProbeUnhealthyAfter < 0 {
+		return fmt.Errorf("invalid probe-unhealthy-after %d: must be >= 0", c.Heartbeat.ProbeUnhealthyAfter)
 	}
 	// 集群：空 = 单机；非空 = 3 或 5 个 "name=host:port"，--node 必须在成员表内
 	if n := len(c.Cluster); n != 0 {

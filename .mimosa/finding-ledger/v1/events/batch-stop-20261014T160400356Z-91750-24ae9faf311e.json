@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "mimosa-finding-ledger-batch/v1",
+  "batchId": "stop-20261014T160400356Z-91750-24ae9faf311e",
+  "runId": "20261014T160400356Z-91750-24ae9faf311e",
+  "runStatus": "inconclusive",
+  "coverage": {
+    "status": "partial",
+    "reasons": [
+      {
+        "code": "baseline_partial",
+        "stage": "baseline",
+        "target": ".",
+        "detail": "baseline capture had enumeration or snapshot errors",
+        "affectsCompletion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "baseline",
+        "target": ".",
+        "detail": "baseline_partial: baseline capture had enumeration or snapshot errors",
+        "affectsCompletion": true
+      }
+    ]
+  },
+  "source": {
+    "component": "zcode-hook",
+    "operationId": "Stop"
+  },
+  "revision": "3a41f0461362acdf080b97ae169e22e34dc705fc",
+  "diffHash": "8846ac75bd90fbd2c431db94f5ac9633cbf2f87b8594d688498a96822cba91cb",
+  "rulesVersion": "unavailable",
+  "sessionHash": "f142d7fb096989ac7363744a37ae97361f59bda60d1f9ad0894654a8e35dab81",
+  "reportRef": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974-20261014T160400356Z-91750-24ae9faf311e.json",
+  "events": [],
+  "observedFindingIds": [
+    "mimosa-b0654166e4509fec469635e4"
+  ],
+  "verifiedFiles": [
+    {
+      "file": "internal/metrics/metrics.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/metrics/metrics_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/consensus/consensus.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/raft/raft.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/consensus/standalone/standalone.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/naming/service.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/server/server.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/ws/gateway.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/bootstrap/bootstrap.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/raft/raft_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/server/server_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "scripts/accept-m3.sh",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "sdk/transport/ws.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "sdk/transport/ws_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "sdk/mininacos/client.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "sdk/mininacos/http.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/configsvc/configsvc.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/configsvc/configsvc_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/cmd/config.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    }
+  ],
+  "recordedAt": "2026-10-14T16:04:00.556Z"
+}

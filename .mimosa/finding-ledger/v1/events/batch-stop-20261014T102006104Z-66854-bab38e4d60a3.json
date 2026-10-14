@@ -1,0 +1,262 @@
+{
+  "schemaVersion": "mimosa-finding-ledger-batch/v1",
+  "batchId": "stop-20261014T102006104Z-66854-bab38e4d60a3",
+  "runId": "20261014T102006104Z-66854-bab38e4d60a3",
+  "runStatus": "inconclusive",
+  "coverage": {
+    "status": "partial",
+    "reasons": [
+      {
+        "code": "candidate_limit_exceeded",
+        "stage": "candidate-select",
+        "target": "sdk/mininacos/configapi_test.go",
+        "detail": "15 changed reviewable file(s) were not scanned because the limit is 20",
+        "affectsCompletion": true
+      },
+      {
+        "code": "project_check_failed",
+        "stage": "candidate-select",
+        "target": "sdk/mininacos/configapi_test.go",
+        "detail": "candidate_limit_exceeded: 15 changed reviewable file(s) were not scanned because the limit is 20",
+        "affectsCompletion": true
+      }
+    ]
+  },
+  "source": {
+    "component": "zcode-hook",
+    "operationId": "Stop"
+  },
+  "revision": "ef7ab4cb1d079fbb7d62f3d6697da180bf22dfbd",
+  "diffHash": "3f3239bd31705ac5f1b1e18d120b79fd111dd479551e84e5eb3b4794a1e538a4",
+  "rulesVersion": "unavailable",
+  "sessionHash": "f142d7fb096989ac7363744a37ae97361f59bda60d1f9ad0894654a8e35dab81",
+  "reportRef": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974-20261014T102006104Z-66854-bab38e4d60a3.json",
+  "events": [
+    {
+      "eventId": "hook-8be671e9703db290a8319fee4492f718",
+      "findingId": "mimosa-4a48e8b66ab6d7cd4b1bc307",
+      "type": "finding_blocked",
+      "at": "2026-10-14T09:55:13.360Z",
+      "identity": {
+        "projectRelativeFile": "internal/configsvc/configsvc.go",
+        "ruleId": "security",
+        "codeEvidenceHash": "491b6bfb5a3368920c05bb56e1d5a282fb49658a007af70de1ee042d15329055",
+        "confidence": "stable"
+      },
+      "scope": "direct",
+      "line": 234,
+      "endLine": 234,
+      "reasonCode": "deny",
+      "reportedToAgent": true,
+      "evidence": {
+        "kind": "source",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "evidenceHash": "491b6bfb5a3368920c05bb56e1d5a282fb49658a007af70de1ee042d15329055"
+      },
+      "sequence": 0
+    },
+    {
+      "eventId": "hook-7b2b09791f2487dc16a3069f3c6c6aea",
+      "findingId": "mimosa-4a48e8b66ab6d7cd4b1bc307",
+      "type": "static_fix_verified",
+      "at": "2026-10-14T09:56:01.798Z",
+      "identity": {
+        "projectRelativeFile": "internal/configsvc/configsvc.go",
+        "ruleId": "security",
+        "codeEvidenceHash": "491b6bfb5a3368920c05bb56e1d5a282fb49658a007af70de1ee042d15329055",
+        "confidence": "stable"
+      },
+      "scope": "direct",
+      "line": 234,
+      "endLine": 234,
+      "reasonCode": "static_rescan_passed",
+      "reportedToAgent": false,
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "observed",
+        "producer": "deterministic",
+        "evidenceHash": "491b6bfb5a3368920c05bb56e1d5a282fb49658a007af70de1ee042d15329055"
+      },
+      "sequence": 1
+    },
+    {
+      "eventId": "hook-bebd8c48f5f8dd6f97d3e4614cd5dbb0",
+      "findingId": "mimosa-ec03f6d8acf971725bdfcb7d",
+      "type": "finding_observed",
+      "at": "2026-10-14T10:06:06.459Z",
+      "identity": {
+        "projectRelativeFile": "scripts/accept-m2.sh",
+        "ruleId": "security",
+        "codeEvidenceHash": "0a94c4dc8f91bd53831f57a6f1a35e60514c6947324159bf6b98eaf73aa41f0c",
+        "confidence": "stable"
+      },
+      "scope": "direct",
+      "line": 22,
+      "endLine": 22,
+      "reasonCode": "advisory",
+      "reportedToAgent": true,
+      "evidence": {
+        "kind": "source",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "evidenceHash": "0a94c4dc8f91bd53831f57a6f1a35e60514c6947324159bf6b98eaf73aa41f0c"
+      },
+      "sequence": 2
+    },
+    {
+      "eventId": "hook-d1e0c8bc3f12b96eb8ce8658f67fa104",
+      "findingId": "mimosa-ec03f6d8acf971725bdfcb7d",
+      "type": "finding_observed",
+      "at": "2026-10-14T10:06:42.988Z",
+      "identity": {
+        "projectRelativeFile": "scripts/accept-m2.sh",
+        "ruleId": "security",
+        "codeEvidenceHash": "0a94c4dc8f91bd53831f57a6f1a35e60514c6947324159bf6b98eaf73aa41f0c",
+        "confidence": "stable"
+      },
+      "scope": "direct",
+      "line": 23,
+      "endLine": 23,
+      "reasonCode": "advisory",
+      "reportedToAgent": true,
+      "evidence": {
+        "kind": "source",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "evidenceHash": "0a94c4dc8f91bd53831f57a6f1a35e60514c6947324159bf6b98eaf73aa41f0c"
+      },
+      "sequence": 3
+    },
+    {
+      "eventId": "hook-e79b6dee7bd97204e0079ef438a03de9",
+      "findingId": "mimosa-ec03f6d8acf971725bdfcb7d",
+      "type": "finding_observed",
+      "at": "2026-10-14T10:20:06.104Z",
+      "identity": {
+        "projectRelativeFile": "scripts/accept-m2.sh",
+        "ruleId": "security",
+        "codeEvidenceHash": "0a94c4dc8f91bd53831f57a6f1a35e60514c6947324159bf6b98eaf73aa41f0c",
+        "confidence": "stable"
+      },
+      "scope": "direct",
+      "line": 23,
+      "endLine": 23,
+      "reasonCode": "observe",
+      "reportedToAgent": false,
+      "evidence": {
+        "kind": "source",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "evidenceHash": "0a94c4dc8f91bd53831f57a6f1a35e60514c6947324159bf6b98eaf73aa41f0c"
+      },
+      "sequence": 4
+    }
+  ],
+  "observedFindingIds": [
+    "mimosa-ec03f6d8acf971725bdfcb7d"
+  ],
+  "verifiedFiles": [
+    {
+      "file": "internal/consensus/consensus.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/consensus/router.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/consensus/router_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/notify/notify.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/configsvc/configsvc_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/configsvc/configsvc.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/server/server.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/ws/gateway.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/server/server_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/ws/doc.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/ws/ws_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/bootstrap/bootstrap.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/cmd/root.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/cmd/apiclient.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/cmd/config.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/cmd/service.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "examples/subscriber/main.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "scripts/accept-m2.sh",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "internal/bootstrap/m2_test.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    },
+    {
+      "file": "sdk/mininacos/client.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    }
+  ],
+  "recordedAt": "2026-10-14T10:20:06.328Z"
+}

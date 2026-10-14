@@ -9,6 +9,7 @@ Go 实现的简易 Nacos：服务注册中心 + 配置中心。
 - [x] M3 Raft 集群 + 快照持久化 + 权限认证 + 灰度发布
 - [x] M4 配置历史/回滚 + SDK 鉴权与多地址 failover + `/metrics` 可观测 + ReadIndex 线性一致读
 - [x] M5 命名空间管理 + 订阅关系查询 + 配置导入导出 + 只读 Web 控制台（Vite+React+TS，embed 进单二进制）
+- [x] M6 服务级元数据（protectThreshold 防雪崩）+ 权重热调 + 持久实例/服务端 TCP·HTTP 探测
 
 ## 快速开始
 
@@ -49,6 +50,19 @@ curl -X PUT localhost:8848/v1/ns/beat -H 'Content-Type: application/json' \
 curl 'localhost:8848/v1/ns/instance/list?serviceName=order-svc&healthyOnly=true'
 curl -X DELETE localhost:8848/v1/ns/instance -H 'Content-Type: application/json' \
   -d '{"serviceName":"order-svc","ip":"10.0.0.1","port":8080}'
+```
+
+M6 增量——权重热调 / 服务元数据 / 持久实例：
+
+```bash
+mini-nacos service update --service order-svc --protect-threshold 0.5   # 防雪崩：健康占比过低时 healthyOnly 返回全部
+mini-nacos service weight  --service order-svc --ip 10.0.0.1 --port 8080 --weight 3   # 不重注册直接改权重
+
+# 持久实例：无需心跳，服务端按 --probe-interval 主动探测（tcp/http），仅 Leader 执行
+curl -X POST localhost:8848/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"db-svc","ip":"10.0.0.9","port":3306,"persistent":true}'
+curl -X POST localhost:8848/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"web-svc","ip":"10.0.0.8","port":8080,"persistent":true,"probe":"http"}'
 ```
 
 ### 配置中心（CLI 或 REST）

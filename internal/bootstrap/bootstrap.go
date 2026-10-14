@@ -151,6 +151,7 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 	for _, ct := range []consensus.CommandType{
 		consensus.CmdRegister, consensus.CmdDeregister,
 		consensus.CmdMarkUnhealthy, consensus.CmdMarkHealthy, consensus.CmdEvict,
+		consensus.CmdUpdateService, consensus.CmdUpdateInstanceWeight,
 	} {
 		router.Register(ct, svc)
 	}
@@ -170,6 +171,8 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 	var cons consensus.Consensus
 	var raftNode *raft.Node
 	snap := &snapshotAgg{namingSvc: svc, configSvc: cfgSvc, authSvc: authSvc, nsSvc: nsSvc}
+	// 探测器默认停用（集群分支随领导权启停）；单机模式恒为 Leader，在此开启
+	svc.SetProbeEnabled(len(cfg.Cluster) == 0)
 	if len(cfg.Cluster) == 0 {
 		// 单机模式：直通实现，行为与 M1/M2 一致
 		cons, err = standalone.New(cfg.NodeID, store, router)
@@ -196,11 +199,14 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 				svc.SetLeaseCheckEnabled(false) // 先停，再宽限，再开（design-m3 §4.8）
 				svc.TakeoverLeases()
 				svc.SetLeaseCheckEnabled(true)
+				svc.SetProbeEnabled(true) // 持久实例探测同样仅 Leader 执行（design-m6 §2.2）
 			} else {
 				svc.SetLeaseCheckEnabled(false)
+				svc.SetProbeEnabled(false)
 			}
 		})
 		svc.SetLeaseCheckEnabled(false) // 初始 Follower，当选后再开
+		svc.SetProbeEnabled(false)
 		cons = node
 		raftNode = node
 		raftHandler = raft.HTTPHandler(node)
@@ -213,6 +219,11 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 	if authSvc != nil {
 		authSvc.BindConsensus(cons)
 	}
+	svc.SetProbeConfig(naming.ProbeConfig{ // 探测参数零值由 naming 取默认（design-m6 §2.3）
+		Interval:       cfg.Heartbeat.ProbeInterval,
+		Timeout:        cfg.Heartbeat.ProbeTimeout,
+		UnhealthyAfter: cfg.Heartbeat.ProbeUnhealthyAfter,
+	})
 	svc.Start(ctx)
 
 	// 线性一致读能力：raft/standalone 均实现 LinearizableReader（design-m4 §4.2）

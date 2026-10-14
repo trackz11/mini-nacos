@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "mimosa-finding-ledger-batch/v1",
+  "batchId": "stop-20261014T171202912Z-96544-6c4ec71265e0",
+  "runId": "20261014T171202912Z-96544-6c4ec71265e0",
+  "runStatus": "completed",
+  "coverage": {
+    "status": "complete",
+    "reasons": []
+  },
+  "source": {
+    "component": "zcode-hook",
+    "operationId": "Stop"
+  },
+  "revision": "5f062231a4155cdb1855a9b24b5463f70993b3c8",
+  "diffHash": "83bdc61cd7cff33e46635697fc86cdb4ae66610588eb0cc9ca0a59b8a97d0862",
+  "rulesVersion": "unavailable",
+  "sessionHash": "f142d7fb096989ac7363744a37ae97361f59bda60d1f9ad0894654a8e35dab81",
+  "reportRef": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974-20261014T171202912Z-96544-6c4ec71265e0.json",
+  "events": [],
+  "observedFindingIds": [],
+  "verifiedFiles": [
+    {
+      "file": "examples/config-holder/main.go",
+      "direct": "complete",
+      "projectContext": "partial"
+    }
+  ],
+  "recordedAt": "2026-10-14T17:12:03.128Z"
+}

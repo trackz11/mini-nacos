@@ -1,0 +1,252 @@
+{
+  "schema_version": "mimosa-task-review/v2",
+  "run_id": "20261014T172027390Z-97240-b50a158d444b",
+  "run_status": "completed",
+  "errors": [],
+  "coverage": {
+    "schema_version": "mimosa-hook-coverage/v1",
+    "status": "complete",
+    "scope": "hook_observed_diff",
+    "baseline": {
+      "complete": true,
+      "captured_files": 100,
+      "candidate_limit": 5000,
+      "truncated": false,
+      "enumeration_error_count": 0,
+      "snapshot_error_count": 0,
+      "compensated_target_count": 6
+    },
+    "change_tracking": {
+      "touched_observed": 6,
+      "touched_retained": 6,
+      "truncated": false,
+      "bash_mutation": false,
+      "bash_discovered": 0,
+      "bash_discovery_limit": 80,
+      "bash_discovery_truncated": false
+    },
+    "candidates": {
+      "eligible_files": 6,
+      "selected_files": 6,
+      "limit": 20,
+      "truncated": false
+    },
+    "scanning": {
+      "required_files": 6,
+      "scanned_files": 6,
+      "skipped_files": 0,
+      "failed_files": 0,
+      "project_checks_required": 0,
+      "project_checks_completed": 0
+    },
+    "notification": {
+      "eligible_findings": 0,
+      "detailed_findings": 0,
+      "detail_limit": 3,
+      "truncated": false
+    },
+    "reason_counts": {},
+    "reasons": [],
+    "reasons_truncated": false
+  },
+  "generated_at": "2026-10-14T17:20:27.390Z",
+  "session_id": "sess_f2e71711-f2db-4de7-9f83-10265365e974",
+  "target": ".",
+  "revision": "5f062231a4155cdb1855a9b24b5463f70993b3c8",
+  "rules_version": "unavailable",
+  "diff_hash": "32730fd708ace940bdcf5631650e0c62eed3fb56fa8cb4080bdf1778ce0bcef4",
+  "diff": {
+    "algorithm": "sha256",
+    "changed_file_count": 6,
+    "changed_files": [
+      {
+        "file": "internal/bootstrap/bootstrap.go",
+        "ranges": [
+          {
+            "start": 154,
+            "end": 154
+          },
+          {
+            "start": 200,
+            "end": 200
+          },
+          {
+            "start": 203,
+            "end": 203
+          },
+          {
+            "start": 207,
+            "end": 207
+          },
+          {
+            "start": 220,
+            "end": 224
+          }
+        ],
+        "before_hash": "e553b7b7772c9da3a95cf30f5cf25acb66debdeeac36fa0f36e5b732a59a9927",
+        "after_hash": "2287e474d2d86d51f764fc852c0438008e7f9753190235d369dd6b834bff4a90"
+      },
+      {
+        "file": "internal/cmd/service.go",
+        "ranges": [
+          {
+            "start": 6,
+            "end": 7
+          },
+          {
+            "start": 17,
+            "end": 18
+          },
+          {
+            "start": 22,
+            "end": 152
+          }
+        ],
+        "before_hash": "ea71451f78e1c7184bf990aea801fcf2e15e4cd2fd1b6d984b6880ec534302df",
+        "after_hash": "df3cf9bd135e501ccfedf9794a777b1a70ec1f626170ee9fac68aeb56dba486f"
+      },
+      {
+        "file": "internal/config/config.go",
+        "ranges": [
+          {
+            "start": 28,
+            "end": 30
+          },
+          {
+            "start": 52,
+            "end": 55
+          },
+          {
+            "start": 69,
+            "end": 71
+          },
+          {
+            "start": 135,
+            "end": 150
+          },
+          {
+            "start": 179,
+            "end": 184
+          },
+          {
+            "start": 216,
+            "end": 225
+          }
+        ],
+        "before_hash": "fc4d5e15ea91aab25e497b989c3de40503686d5e0069abae8cbffea6f3585a8d",
+        "after_hash": "a1a614cec36d10234c5c729218226495ce7cb656792b52aaa09fd3d7fdd97f7c"
+      },
+      {
+        "file": "internal/consensus/consensus.go",
+        "ranges": [
+          {
+            "start": 32,
+            "end": 34
+          }
+        ],
+        "before_hash": "dcee32b7933f88e80d7c84d871bb6fd99c8f8644a6e349edb1e66f66418dca69",
+        "after_hash": "6f4032fa13e81fe8b691ee60c7b408a048faa1f2bf09875bf21e5368c35567d6"
+      },
+      {
+        "file": "internal/server/server_test.go",
+        "ranges": [
+          {
+            "start": 465,
+            "end": 559
+          }
+        ],
+        "before_hash": "0bccc23d5931505d41458e40d898f62c878bc69da638ccde7501744c77446e7f",
+        "after_hash": "1b8627562ebd54f9c965c2d917531994a3e53eb19a883c6995b357041dfda552"
+      },
+      {
+        "file": "internal/server/server.go",
+        "ranges": [
+          {
+            "start": 95,
+            "end": 95
+          },
+          {
+            "start": 97,
+            "end": 98
+          },
+          {
+            "start": 374,
+            "end": 375
+          },
+          {
+            "start": 389,
+            "end": 390
+          },
+          {
+            "start": 448,
+            "end": 449
+          },
+          {
+            "start": 526,
+            "end": 526
+          },
+          {
+            "start": 558,
+            "end": 662
+          },
+          {
+            "start": 1322,
+            "end": 1326
+          }
+        ],
+        "before_hash": "3f565a5506d1c6ec4ec7e6270a28c531866d6ca04cb5ff9f85921ad3156d555f",
+        "after_hash": "6e5844a05a2c24793087a930be51ecafdfd310006219b33bce67ade0696a8393"
+      }
+    ]
+  },
+  "timing": {
+    "started_at": "2026-10-14T17:20:26.804Z",
+    "completed_at": "2026-10-14T17:20:27.390Z",
+    "duration_ms": 586,
+    "measurement": "hook_wall_clock"
+  },
+  "tokens": {
+    "input": 0,
+    "output": 0,
+    "total": 0,
+    "model_calls": 0,
+    "measurement": "known-zero"
+  },
+  "telemetry": {
+    "schemaVersion": "mimosa-gate-telemetry/v1",
+    "profile": "gate",
+    "operation": "Stop",
+    "outcome": "complete",
+    "latencyMs": 586,
+    "peakMemoryBytes": 228868096,
+    "memoryMeasurement": "max-observed-process-rss",
+    "scannedFiles": 6,
+    "cache": {
+      "hits": 0,
+      "misses": 0,
+      "measurement": "not-applicable"
+    },
+    "denyCount": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0,
+      "modelCalls": 0,
+      "measurement": "known-zero"
+    }
+  },
+  "finding_count": 0,
+  "rewake_finding_count": 0,
+  "evidence_boundary": {
+    "scan": "candidate",
+    "static_fix_verification": "observed_static_only",
+    "runtime_verification": "not_performed"
+  },
+  "finding_events": [],
+  "findings": [],
+  "artifacts": {
+    "immutable_report": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974-20261014T172027390Z-97240-b50a158d444b.json",
+    "latest_report": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974.json",
+    "history_summary": ".mimosa/history/run-20261014T172027390Z-97240-b50a158d444b.json"
+  }
+}
