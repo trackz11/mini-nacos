@@ -146,14 +146,20 @@ func TestLoad_Invalid(t *testing.T) {
 			wantErr: "check-every",
 		},
 		{
-			name:    "cluster non-empty via flag",
-			flags:   map[string]string{"cluster": "a:1,b:2"},
-			wantErr: "cluster mode lands in M3",
+			// M3：集群开放但要求 3/5 节点、name=addr 格式、--node 在成员表内
+			name:    "cluster wrong size",
+			flags:   map[string]string{"cluster": "n1=127.0.0.1:1,n2=127.0.0.1:2"},
+			wantErr: "must be 3 or 5 peers",
 		},
 		{
-			name:    "cluster non-empty via env",
-			env:     map[string]string{envCluster: "a:1"},
-			wantErr: "cluster mode lands in M3",
+			name:    "cluster bad entry format",
+			flags:   map[string]string{"cluster": "n1=127.0.0.1:1,n2=127.0.0.1:2,n3"},
+			wantErr: "must be name=host:port",
+		},
+		{
+			name:    "cluster node not member",
+			flags:   map[string]string{"cluster": "n1=127.0.0.1:1,n2=127.0.0.1:2,n3=127.0.0.1:3", "node": "n9"},
+			wantErr: "must be a cluster member",
 		},
 	}
 

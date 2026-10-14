@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -142,12 +143,13 @@ func (g *Gateway) Handler() http.Handler {
 		}
 		g.nextID++
 		c := &conn{
-			id:      fmt.Sprintf("c%d", g.nextID),
-			g:       g,
-			out:     make(chan Message, outboundBuf),
-			done:    make(chan struct{}),
-			cfgKeys: map[string]struct{}{},
-			svcKeys: map[string]struct{}{},
+			id:       fmt.Sprintf("c%d", g.nextID),
+			g:        g,
+			remoteIP: remoteIP(r),
+			out:      make(chan Message, outboundBuf),
+			done:     make(chan struct{}),
+			cfgKeys:  map[string]struct{}{},
+			svcKeys:  map[string]struct{}{},
 		}
 		g.conns[c.id] = c
 		g.mu.Unlock()
@@ -202,13 +204,17 @@ func (g *Gateway) handleFrame(c *conn, m Message) {
 		}
 		key := configsvc.Key{Namespace: d.Namespace, Group: d.Group, DataID: d.DataID}
 		g.subscribeConfig(c, key)
-		// 先登记索引再比对快照（§6.2：重复无害、丢失不可）
+		// 先登记索引再比对快照（§6.2：重复无害、丢失不可）；
+		// 比对/推送均按该连接应得版本（灰度白名单，design-m3 §7）
 		cfg, err := g.configs.Get(key.Namespace, key.Group, key.DataID)
 		switch {
-		case err == nil && d.Digest != "" && d.Digest == cfg.Digest:
-			c.send(okFrame(m.Seq, TypeConfigSubscribe))
 		case err == nil:
-			c.send(configPushFrame(cfg))
+			_, digest := configsvc.EffectiveFor(cfg, c.remoteIP)
+			if d.Digest != "" && d.Digest == digest {
+				c.send(okFrame(m.Seq, TypeConfigSubscribe))
+			} else {
+				c.send(configPushFrameFor(cfg, c.remoteIP))
+			}
 		default: // 配置尚不存在：登记等待未来发布
 			c.send(okFrame(m.Seq, TypeConfigSubscribe))
 		}
@@ -334,13 +340,14 @@ func (g *Gateway) onConfigEvent(ev configsvc.ConfigChangedEvent) {
 
 	for _, c := range conns {
 		if ev.Digest == "" { // 删除：推空内容，客户端据此感知配置已删
-			c.send(configPushFrame(configsvc.Config{
+			c.send(configPushFrameFor(configsvc.Config{
 				Namespace: ev.Namespace, Group: ev.Group, DataID: ev.DataID,
-			}))
+			}, c.remoteIP))
 			continue
 		}
 		if cfg, err := g.configs.Get(ev.Namespace, ev.Group, ev.DataID); err == nil {
-			c.send(configPushFrame(cfg))
+			// 灰度：白名单内连接推 beta、名单外推正式版（design-m3 §7）
+			c.send(configPushFrameFor(cfg, c.remoteIP))
 		}
 	}
 }
@@ -367,6 +374,7 @@ func (g *Gateway) onServiceEvent(ev naming.ChangeEvent) {
 type conn struct {
 	id        string
 	g         *Gateway
+	remoteIP  string                         // 灰度白名单判定（design-m3 §7）
 	ws        atomic.Pointer[websocket.Conn] // Handler 升级成功后 Store；Close 可与之并发
 	out       chan Message
 	done      chan struct{}
@@ -458,12 +466,23 @@ func okFrame(seq uint64, echoType string) Message {
 	return Message{Type: TypeSubscribeOK, Seq: seq, Data: data}
 }
 
-func configPushFrame(cfg configsvc.Config) Message {
+// configPushFrameFor 构造按连接来源 IP 应得版本的推送帧（灰度白名单判定）。
+func configPushFrameFor(cfg configsvc.Config, remoteIP string) Message {
+	content, digest := configsvc.EffectiveFor(cfg, remoteIP)
 	data, _ := json.Marshal(configPushData{
 		Namespace: cfg.Namespace, Group: cfg.Group, DataID: cfg.DataID,
-		Digest: cfg.Digest, Content: cfg.Content,
+		Digest: digest, Content: content,
 	})
 	return Message{Type: TypeConfigPush, Data: data}
+}
+
+// remoteIP 提取对端 IP（灰度白名单匹配用）。
+func remoteIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func servicePushFrame(ns, svc string, instances []instanceDTO) Message {

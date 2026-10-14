@@ -23,18 +23,22 @@ const (
 	envEvictAfter = "MININACOS_EVICT_AFTER"
 	envCheckEvery = "MININACOS_CHECK_EVERY"
 	envLogLevel   = "MININACOS_LOG_LEVEL"
+	envAuth       = "MININACOS_AUTH"
+	envAuthSecret = "MININACOS_AUTH_SECRET"
 )
 
 // Config 服务端全部启动配置。
 type Config struct {
-	Port      int
-	DataDir   string
-	NodeID    string
-	Cluster   []string // M1 必须为空，非空启动报错
-	WALSync   string   // "always" | "interval"
-	WALSyncMs int      // interval 模式刷盘周期 ms
-	LogLevel  string   // debug|info|warn|error
-	Heartbeat HeartbeatConfig
+	Port       int
+	DataDir    string
+	NodeID     string
+	Cluster    []string // 空 = 单机；M3 集群格式 "n1=host:port,n2=host:port,n3=host:port"（3/5 节点）
+	WALSync    string   // "always" | "interval"
+	WALSyncMs  int      // interval 模式刷盘周期 ms
+	LogLevel   string   // debug|info|warn|error
+	Auth       bool     // M3：开启 JWT 鉴权
+	AuthSecret string   // JWT 密钥；空则自动生成并落 {DataDir}/auth-secret
+	Heartbeat  HeartbeatConfig
 }
 
 // HeartbeatConfig 租约与巡检参数。
@@ -56,6 +60,8 @@ func RegisterFlags(fs *pflag.FlagSet) {
 	fs.String("evict-after", "30s", "evict instance after this long without beat (Go duration)")
 	fs.String("check-every", "1s", "lease sweep interval (Go duration)")
 	fs.String("log-level", "info", "log level: debug|info|warn|error")
+	fs.String("auth", "false", "enable JWT auth (M3)")
+	fs.String("auth-secret", "", "JWT secret; auto-generated and stored under data-dir if empty")
 }
 
 // Load 按「默认值 → env → flag」优先级解析配置，最后统一校验。
@@ -120,15 +126,29 @@ func Load(fs *pflag.FlagSet) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	authStr, err := resolve(fs, "auth", envAuth)
+	if err != nil {
+		return nil, err
+	}
+	auth, err := strconv.ParseBool(authStr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid auth %q: must be true|false", authStr)
+	}
+	authSecret, err := resolve(fs, "auth-secret", envAuthSecret)
+	if err != nil {
+		return nil, err
+	}
 
 	cfg := &Config{
-		Port:      port,
-		DataDir:   dataDir,
-		NodeID:    nodeID,
-		Cluster:   cluster,
-		WALSync:   walSync,
-		WALSyncMs: walSyncMs,
-		LogLevel:  logLevel,
+		Port:       port,
+		DataDir:    dataDir,
+		NodeID:     nodeID,
+		Cluster:    cluster,
+		WALSync:    walSync,
+		WALSyncMs:  walSyncMs,
+		LogLevel:   logLevel,
+		Auth:       auth,
+		AuthSecret: authSecret,
 		Heartbeat: HeartbeatConfig{
 			LeaseTTL:   leaseTTL,
 			EvictAfter: evictAfter,
@@ -164,8 +184,30 @@ func (c *Config) validate() error {
 	if c.Heartbeat.CheckEvery <= 0 {
 		return fmt.Errorf("invalid check-every %s: must be > 0", c.Heartbeat.CheckEvery)
 	}
-	if len(c.Cluster) > 0 {
-		return fmt.Errorf("invalid cluster %v: cluster mode lands in M3", c.Cluster)
+	// 集群：空 = 单机；非空 = 3 或 5 个 "name=host:port"，--node 必须在成员表内
+	if n := len(c.Cluster); n != 0 {
+		if n != 3 && n != 5 {
+			return fmt.Errorf("invalid cluster size %d: must be 3 or 5 peers", n)
+		}
+		names := map[string]bool{}
+		addrs := map[string]bool{}
+		for _, entry := range c.Cluster {
+			name, addr, ok := strings.Cut(entry, "=")
+			if !ok || name == "" || addr == "" {
+				return fmt.Errorf("invalid cluster entry %q: must be name=host:port", entry)
+			}
+			if names[name] {
+				return fmt.Errorf("duplicate cluster name %q", name)
+			}
+			if addrs[addr] {
+				return fmt.Errorf("duplicate cluster addr %q", addr)
+			}
+			names[name] = true
+			addrs[addr] = true
+		}
+		if !names[c.NodeID] {
+			return fmt.Errorf("invalid node %q: must be a cluster member of %v", c.NodeID, c.Cluster)
+		}
 	}
 	return nil
 }

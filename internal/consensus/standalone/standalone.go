@@ -1,5 +1,6 @@
-// Package standalone 实现 §5 的单机直通一致性层：Propose 即「WAL 追加 → 立即 Apply」，
-// 全程持锁串行，天然满足单写者。M3 由 raft 包替换本实现，consensus 接口不变。
+// Package standalone 实现单机直通一致性层（design-m1 §5）：Propose 即
+// 「LogStore 追加 → 立即 Apply」，全程持锁串行，天然满足单写者。
+// M3 起 raft 包为集群实现，二者共用 consensus 接口。
 package standalone
 
 import (
@@ -15,15 +16,14 @@ import (
 type Standalone struct {
 	mu     sync.Mutex
 	nodeID string
-	wal    *storage.WAL
+	store  *storage.LogStore
 	sm     consensus.StateMachine
 }
 
-// New 构造即恢复：先 wal.Replay 逐条 sm.Apply（重放期抑制事件，§7.4），完成后进入服务态。
-// 重放路径上 apply 返回的错误原样返回，使 WAL 的损坏检测得以生效。
-func New(nodeID string, wal *storage.WAL, sm consensus.StateMachine) (*Standalone, error) {
+// New 构造即恢复：先重放 [snapIndex+1, LastIndex] 逐条 sm.Apply（重放期抑制事件），
+// 完成后进入服务态。重放路径上的错误原样返回，使日志损坏检测得以生效。
+func New(nodeID string, store *storage.LogStore, sm consensus.StateMachine) (*Standalone, error) {
 	// 可选钩子探测：状态机实现 BeginReplay/EndReplay 即在重放期抑制事件广播。
-	// naming.Service 会实现这两个方法，方法名必须完全一致。
 	if ra, ok := sm.(interface {
 		BeginReplay()
 		EndReplay()
@@ -31,18 +31,20 @@ func New(nodeID string, wal *storage.WAL, sm consensus.StateMachine) (*Standalon
 		ra.BeginReplay()
 		defer ra.EndReplay()
 	}
-	err := wal.Replay(func(_ uint64, cmd consensus.Command) error {
-		return sm.Apply(cmd)
-	})
+	entries, err := store.Entries(store.SnapIndex()+1, store.LastIndex()+1)
 	if err != nil {
 		return nil, err
 	}
-	return &Standalone{nodeID: nodeID, wal: wal, sm: sm}, nil
+	for _, e := range entries {
+		if err := sm.Apply(e.Cmd); err != nil {
+			return nil, fmt.Errorf("replay index %d (%s): %w", e.Index, e.Cmd.Type, err)
+		}
+	}
+	return &Standalone{nodeID: nodeID, store: store, sm: sm}, nil
 }
 
-// Propose 串行执行 WAL 追加 + Apply 并等待应用完成；错误仅可能来自 WAL。
-// ctx 已取消时返回 ctx.Err()。Apply 对合法命令不允许失败（§5）：
-// 失败即编程错误，panic 并携带命令 type 与 payload 内容 fail-fast。
+// Propose 串行执行日志追加 + Apply；错误仅可能来自存储层。
+// Apply 对合法命令不允许失败：失败即编程错误，panic fail-fast（§5）。
 func (s *Standalone) Propose(ctx context.Context, cmd consensus.Command) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -50,13 +52,13 @@ func (s *Standalone) Propose(ctx context.Context, cmd consensus.Command) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	index, err := s.wal.Append(cmd)
-	if err != nil {
+	entry := storage.Entry{Index: s.store.LastIndex() + 1, Term: 1, Cmd: cmd}
+	if err := s.store.AppendEntries([]storage.Entry{entry}); err != nil {
 		return err
 	}
 	if err := s.sm.Apply(cmd); err != nil {
 		panic(fmt.Sprintf("consensus/standalone: apply failed at index %d: type=%s payload=%s: %v",
-			index, cmd.Type, cmd.Payload, err))
+			entry.Index, cmd.Type, cmd.Payload, err))
 	}
 	return nil
 }
@@ -64,5 +66,5 @@ func (s *Standalone) Propose(ctx context.Context, cmd consensus.Command) error {
 // LeaderAddr 单机恒返回 nodeID。
 func (s *Standalone) LeaderAddr() string { return s.nodeID }
 
-// Close 关闭 WAL（内部强制刷盘，含 interval 模式未落盘数据）。
-func (s *Standalone) Close() error { return s.wal.Close() }
+// Close 关闭存储（内部强制刷盘，含 interval 模式未落盘数据）。
+func (s *Standalone) Close() error { return s.store.Close() }

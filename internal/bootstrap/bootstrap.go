@@ -1,23 +1,30 @@
-// Package bootstrap 是装配根：依赖组装、启动恢复与优雅退出（design-m1 §9、design-m2 §3）。
-// 装配顺序 OpenWAL → naming/configsvc → Router → standalone（构造即恢复）→ BindConsensus
-// → 巡检 → WS 网关 → HTTP；退出逆序：Gateway → http.Shutdown → naming → consensus/WAL。
+// Package bootstrap 是装配根：依赖组装、启动恢复与优雅退出。
+// 单机：OpenLogStore → 三状态机 → Router → standalone（构造即恢复）。
+// 集群（M3）：同一 Router 交给 raft.Node，写仅 Leader、Follower 由 server 层代理转发；
+// naming 巡检随领导权启停，新 Leader 先接管宽限（design-m3 §4.8）。
 package bootstrap
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/zelinw/mini-nacos/internal/authsvc"
 	"github.com/zelinw/mini-nacos/internal/config"
 	"github.com/zelinw/mini-nacos/internal/configsvc"
 	"github.com/zelinw/mini-nacos/internal/consensus"
 	"github.com/zelinw/mini-nacos/internal/consensus/standalone"
 	"github.com/zelinw/mini-nacos/internal/naming"
+	"github.com/zelinw/mini-nacos/internal/raft"
 	"github.com/zelinw/mini-nacos/internal/server"
 	"github.com/zelinw/mini-nacos/internal/storage"
 	"github.com/zelinw/mini-nacos/internal/ws"
@@ -36,10 +43,71 @@ type app struct {
 	srv    *http.Server
 }
 
-// buildApp 完成装配并启动巡检；不监听端口（ListenAndServe 由 Run 发起）。
+// snapshotAgg 聚合三个状态机的全量导出/恢复（design-m3 §4.6）。
+type snapshotAgg struct {
+	namingSvc *naming.Service
+	configSvc *configsvc.Service
+	authSvc   *authsvc.Service
+}
+
+type snapshotPayload struct {
+	Naming []byte `json:"naming"`
+	Config []byte `json:"config"`
+	Auth   []byte `json:"auth,omitempty"`
+}
+
+func (a *snapshotAgg) Snapshot() ([]byte, error) {
+	nData, err := a.namingSvc.SnapshotData()
+	if err != nil {
+		return nil, err
+	}
+	cData, err := a.configSvc.SnapshotData()
+	if err != nil {
+		return nil, err
+	}
+	p := snapshotPayload{Naming: nData, Config: cData}
+	if a.authSvc != nil {
+		aData, err := a.authSvc.SnapshotData()
+		if err != nil {
+			return nil, err
+		}
+		p.Auth = aData
+	}
+	return json.Marshal(p)
+}
+
+func (a *snapshotAgg) Restore(data []byte) error {
+	var p snapshotPayload
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	if err := a.namingSvc.RestoreData(p.Naming); err != nil {
+		return fmt.Errorf("restore naming: %w", err)
+	}
+	if err := a.configSvc.RestoreData(p.Config); err != nil {
+		return fmt.Errorf("restore config: %w", err)
+	}
+	if a.authSvc != nil && len(p.Auth) > 0 {
+		if err := a.authSvc.RestoreData(p.Auth); err != nil {
+			return fmt.Errorf("restore auth: %w", err)
+		}
+	}
+	return nil
+}
+
+// standaloneInfo 单机模式的 ClusterInfo：恒为 Leader。
+type standaloneInfo struct{ nodeID string }
+
+func (s standaloneInfo) IsLeader() bool     { return true }
+func (s standaloneInfo) LeaderAddr() string { return "" } // 单机无转发
+func (s standaloneInfo) StatusSnapshot() any {
+	return map[string]any{"nodeID": s.nodeID, "state": "leader", "mode": "standalone"}
+}
+
+// buildApp 完成装配并启动巡检/选主；不监听端口（ListenAndServe 由 Run 发起）。
 func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*app, error) {
-	wal, err := storage.OpenWAL(filepath.Join(cfg.DataDir, "wal"), cfg.WALSync,
-		time.Duration(cfg.WALSyncMs)*time.Millisecond)
+	store, err := storage.OpenLogStore(filepath.Join(cfg.DataDir, "wal"), filepath.Join(cfg.DataDir, "snapshot"),
+		cfg.WALSync, time.Duration(cfg.WALSyncMs)*time.Millisecond)
 	if err != nil {
 		return nil, fmt.Errorf("open wal: %w", err)
 	}
@@ -47,7 +115,20 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 	svc := naming.New(cfg.Heartbeat, nil, logger)
 	cfgSvc := configsvc.New(logger)
 
-	// 一条 WAL 挂两个状态机：Router 按命令类型分发（design-m2 §4.2）
+	// 鉴权服务（--auth 关闭时也构造：状态机数据仍随日志复制，开关只影响请求层）
+	var authSvc *authsvc.Service
+	var raftHandler http.Handler
+	var clusterInfo server.ClusterInfo
+	if cfg.Auth {
+		secret, err := loadOrCreateSecret(cfg)
+		if err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+		authSvc = authsvc.New(secret, logger)
+	}
+
+	// Router：一条日志按命令类型分发给三个状态机（design-m2 §4.2 + design-m3 §4.7）
 	router := consensus.NewRouter()
 	for _, ct := range []consensus.CommandType{
 		consensus.CmdRegister, consensus.CmdDeregister,
@@ -55,19 +136,64 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 	} {
 		router.Register(ct, svc)
 	}
-	router.Register(consensus.CmdPublishConfig, cfgSvc)
-	router.Register(consensus.CmdDeleteConfig, cfgSvc)
-
-	cons, err := standalone.New(cfg.NodeID, wal, router) // 构造即恢复：WAL 重放
-	if err != nil {
-		_ = wal.Close()
-		return nil, fmt.Errorf("recover from wal: %w", err)
+	for _, ct := range []consensus.CommandType{
+		consensus.CmdPublishConfig, consensus.CmdDeleteConfig,
+		consensus.CmdPublishBeta, consensus.CmdBetaRelease, consensus.CmdBetaAbandon,
+	} {
+		router.Register(ct, cfgSvc)
 	}
+	if authSvc != nil {
+		router.Register(consensus.CmdUpsertUser, authSvc)
+		router.Register(consensus.CmdDeleteUser, authSvc)
+	}
+
+	var cons consensus.Consensus
+	snap := &snapshotAgg{namingSvc: svc, configSvc: cfgSvc, authSvc: authSvc}
+	if len(cfg.Cluster) == 0 {
+		// 单机模式：直通实现，行为与 M1/M2 一致
+		cons, err = standalone.New(cfg.NodeID, store, router)
+		if err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("recover from wal: %w", err)
+		}
+		clusterInfo = standaloneInfo{nodeID: cfg.NodeID}
+	} else {
+		// 集群模式：Raft 选主 + 复制；巡检随领导权启停
+		peers := map[string]string{}
+		for _, entry := range cfg.Cluster {
+			name, addr, _ := strings.Cut(entry, "=")
+			peers[name] = addr
+		}
+		node, err := raft.New(raft.DefaultConfig(cfg.NodeID, peers), store, router, snap,
+			raft.NewHTTPTransport(), logger)
+		if err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("start raft: %w", err)
+		}
+		node.OnLeaderChange(func(leader bool) {
+			if leader {
+				svc.SetLeaseCheckEnabled(false) // 先停，再宽限，再开（design-m3 §4.8）
+				svc.TakeoverLeases()
+				svc.SetLeaseCheckEnabled(true)
+			} else {
+				svc.SetLeaseCheckEnabled(false)
+			}
+		})
+		svc.SetLeaseCheckEnabled(false) // 初始 Follower，当选后再开
+		cons = node
+		raftHandler = raft.HTTPHandler(node)
+		clusterInfo = node
+	}
+
 	svc.BindConsensus(cons)
 	cfgSvc.BindConsensus(cons)
+	if authSvc != nil {
+		authSvc.BindConsensus(cons)
+	}
 	svc.Start(ctx)
 
 	gw := ws.New(cfgSvc, svc, logger)
+
 	a := &app{
 		logger: logger,
 		gw:     gw,
@@ -75,10 +201,26 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 		cfgSvc: cfgSvc,
 		cons:   cons,
 		srv: &http.Server{
-			Addr:              fmt.Sprintf(":%d", cfg.Port),
-			Handler:           server.WithMiddleware(server.New(svc, cfgSvc, cfg.NodeID, gw.Handler(), logger), logger),
+			Addr: fmt.Sprintf(":%d", cfg.Port),
+			Handler: server.New(server.Options{
+				Naming:      svc,
+				Config:      cfgSvc,
+				Auth:        authSvc,
+				NodeID:      cfg.NodeID,
+				WSHandler:   gw.Handler(),
+				RaftHandler: raftHandler,
+				Cluster:     clusterInfo,
+				Logger:      logger,
+			}),
 			ReadHeaderTimeout: 5 * time.Second,
 		},
+	}
+
+	// --auth on 且用户表为空：日志打印一次性 bootstrap token（design-m3 §6.3）
+	if authSvc != nil && authSvc.Count() == 0 {
+		logger.Info("auth enabled with empty user table; one-time bootstrap token for first admin",
+			slog.String("bootstrapToken", authSvc.IssueBootstrapToken()),
+			slog.String("usage", "POST /v1/auth/user with header X-Bootstrap-Token (valid 10m)"))
 	}
 	return a, nil
 }
@@ -98,7 +240,7 @@ func (a *app) close() {
 		a.svc.Close()
 	}
 	if a.cons != nil {
-		_ = a.cons.Close() // 内部关闭并刷盘 WAL
+		_ = a.cons.Close() // 内部关闭并刷盘存储
 	}
 }
 
@@ -124,7 +266,8 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	logger.Info("mini-nacos listening",
 		slog.String("addr", a.srv.Addr),
 		slog.String("node", cfg.NodeID),
-		slog.String("data_dir", cfg.DataDir))
+		slog.String("data_dir", cfg.DataDir),
+		slog.Int("cluster_size", len(cfg.Cluster)))
 
 	select {
 	case err := <-serveErr:
@@ -140,7 +283,30 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	return nil
 }
 
-// levelOf 把日志级别字符串映射到 slog 级别；未知值按 info 处理（§4 未将 log-level 列入校验项）。
+// loadOrCreateSecret 取 JWT 密钥：flag 优先，否则读 {DataDir}/auth-secret，无则生成。
+func loadOrCreateSecret(cfg *config.Config) ([]byte, error) {
+	if cfg.AuthSecret != "" {
+		return []byte(cfg.AuthSecret), nil
+	}
+	path := filepath.Join(cfg.DataDir, "auth-secret")
+	if raw, err := os.ReadFile(path); err == nil && len(raw) >= 32 {
+		return raw, nil
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return nil, err
+	}
+	secret := []byte(hex.EncodeToString(buf))
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, secret, 0o600); err != nil {
+		return nil, err
+	}
+	return secret, nil
+}
+
+// levelOf 把日志级别字符串映射到 slog 级别；未知值按 info 处理。
 func levelOf(s string) slog.Level {
 	switch s {
 	case "debug":

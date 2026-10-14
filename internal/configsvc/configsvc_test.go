@@ -20,10 +20,11 @@ func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Disca
 // newBound 构造接好 standalone（临时目录）的 Service，模拟生产装配。
 func newBound(t *testing.T) (*Service, *standalone.Standalone) {
 	t.Helper()
-	wal, err := storage.OpenWAL(t.TempDir(), "always", time.Millisecond)
+	dir := t.TempDir()
+	store, err := storage.OpenLogStore(dir, dir+"_snap", "always", time.Millisecond)
 	require.NoError(t, err)
 	svc := New(discardLogger())
-	cons, err := standalone.New("test", wal, svc)
+	cons, err := standalone.New("test", store, svc)
 	require.NoError(t, err)
 	svc.BindConsensus(cons)
 	t.Cleanup(func() { _ = cons.Close() })
@@ -95,11 +96,12 @@ func TestConfigSvc_UnknownCommand(t *testing.T) {
 
 // TestConfigSvc_Recover 同目录重建：配置经 WAL 重放恢复一致，且重放期间事件被抑制。
 func TestConfigSvc_Recover(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "wal")
-	wal1, err := storage.OpenWAL(dir, "always", time.Millisecond)
+	root := t.TempDir()
+	dir := filepath.Join(root, "wal")
+	store1, err := storage.OpenLogStore(dir, filepath.Join(root, "snap"), "always", time.Millisecond)
 	require.NoError(t, err)
 	svc1 := New(discardLogger())
-	cons1, err := standalone.New("t", wal1, svc1)
+	cons1, err := standalone.New("t", store1, svc1)
 	require.NoError(t, err)
 	svc1.BindConsensus(cons1)
 
@@ -116,10 +118,10 @@ func TestConfigSvc_Recover(t *testing.T) {
 	require.NoError(t, cons1.Close())
 
 	// 重启
-	wal2, err := storage.OpenWAL(dir, "always", time.Millisecond)
+	store2, err := storage.OpenLogStore(dir, filepath.Join(root, "snap"), "always", time.Millisecond)
 	require.NoError(t, err)
 	svc2 := New(discardLogger())
-	_, err = standalone.New("t", wal2, svc2) // 构造即恢复
+	_, err = standalone.New("t", store2, svc2) // 构造即恢复
 	require.NoError(t, err)
 
 	cfg, err := svc2.Get("public", "DEFAULT_GROUP", "a.yaml")

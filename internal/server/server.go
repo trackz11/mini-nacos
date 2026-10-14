@@ -1,31 +1,37 @@
-// Package server 承载 REST 路由、中间件、handler 与 DTO（design-m1 §8、design-m2 §7）。
-// handler 只做参数校验与 HTTP 翻译，业务逻辑一律在 naming/configsvc。
+// Package server 承载 REST 路由、中间件、handler 与 DTO。
+// 中间件链（design-m3 §5/§6）：recover → requestLog → auth（--auth 时）→
+// forward（集群模式写请求代理到 Leader）→ handler。
 package server
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/zelinw/mini-nacos/internal/authsvc"
 	"github.com/zelinw/mini-nacos/internal/configsvc"
 	"github.com/zelinw/mini-nacos/internal/naming"
 )
 
 // maxBodySize 单请求体上限 64KB（§8）。
-const maxBodySize = 64 << 10
+const maxBodySize = 64<<10 + 256<<10 // 注册小请求与 256KB 配置内容共用通道
 
 const (
 	defaultNamespace = "public"
 	defaultGroup     = "DEFAULT_GROUP"
-	// maxConfigContent 单条配置内容上限 256KB（design-m2 §7）
-	maxConfigContent = 256 << 10
+	// forwardedHeader 防转发回环的内部标记（design-m3 §5）
+	forwardedHeader = "X-Mini-Nacos-Forwarded"
 )
 
 var (
@@ -35,20 +41,36 @@ var (
 	dataIDRe      = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,256}$`)
 )
 
-// API 命名服务 REST 入口。
-type API struct {
-	svc *naming.Service
-	log *slog.Logger
+// ClusterInfo 集群视角（raft.Node 或 bootstrap 的单机适配器实现）。
+type ClusterInfo interface {
+	IsLeader() bool
+	LeaderAddr() string  // "" = 选举中，无 Leader
+	StatusSnapshot() any // /v1/operator/status 响应体
 }
 
-// New 返回挂载全部路由的 ServeMux；wsHandler 为 WS 网关（可 nil，测试用）。
-func New(namingSvc *naming.Service, configSvc *configsvc.Service, nodeID string,
-	wsHandler http.Handler, logger *slog.Logger) *http.ServeMux {
+// Options 装配参数；nil 字段按能力缺失处理（不挂路由/不启用中间件）。
+type Options struct {
+	Naming      *naming.Service
+	Config      *configsvc.Service
+	Auth        *authsvc.Service // nil = 鉴权关闭（--auth off）
+	NodeID      string
+	WSHandler   http.Handler // /ws
+	RaftHandler http.Handler // /raft/*（绕过业务鉴权：节点间信任由部署网络保障）
+	Cluster     ClusterInfo  // nil = 单机模式（不转发）
+	Logger      *slog.Logger
+}
+
+// New 组装全部路由并套上完整中间件链，返回最终 http.Handler。
+func New(o Options) http.Handler {
+	logger := o.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	api := &API{svc: namingSvc, log: logger}
-	cs := &csAPI{svc: configSvc}
+	api := &API{svc: o.Naming, log: logger}
+	cs := &csAPI{svc: o.Config}
+	au := &authAPI{svc: o.Auth}
+	op := &opAPI{cluster: o.Cluster, nodeID: o.NodeID}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/ns/instance", api.handleRegister)
 	mux.HandleFunc("DELETE /v1/ns/instance", api.handleDeregister)
@@ -59,14 +81,180 @@ func New(namingSvc *naming.Service, configSvc *configsvc.Service, nodeID string,
 	mux.HandleFunc("GET /v1/cs/config", cs.handleGet)
 	mux.HandleFunc("DELETE /v1/cs/config", cs.handleDelete)
 	mux.HandleFunc("GET /v1/cs/config/list", cs.handleList)
-	mux.Handle("GET /healthz", NewHealthzHandler(nodeID))
-	if wsHandler != nil {
-		mux.Handle("GET /ws", wsHandler)
+	mux.HandleFunc("POST /v1/cs/config/beta", cs.handleBetaPublish)
+	mux.HandleFunc("POST /v1/cs/config/beta/release", cs.handleBetaRelease)
+	mux.HandleFunc("POST /v1/cs/config/beta/abandon", cs.handleBetaAbandon)
+	mux.HandleFunc("POST /v1/auth/login", au.handleLogin)
+	mux.HandleFunc("POST /v1/auth/user", au.handleUserUpsert)
+	mux.HandleFunc("DELETE /v1/auth/user", au.handleUserDelete)
+	mux.HandleFunc("GET /v1/auth/user/list", au.handleUserList)
+	mux.HandleFunc("GET /v1/operator/status", op.handleStatus)
+	mux.Handle("GET /healthz", NewHealthzHandler(o.NodeID))
+	if o.WSHandler != nil {
+		mux.Handle("GET /ws", o.WSHandler)
 	}
-	return mux
+	if o.RaftHandler != nil {
+		mux.Handle("/raft/", o.RaftHandler)
+	}
+
+	var h http.Handler = mux
+	h = forwardMiddleware(h, o.Cluster, o.NodeID, logger)
+	h = authMiddleware(h, &o, logger)
+	h = WithMiddleware(h, logger)
+	return h
 }
 
-// ---------- naming DTO 与 handler（M1 已有语义不变） ----------
+// ---------- 中间件：认证（design-m3 §6.2） ----------
+
+type identityCtxKey struct{}
+
+// authMiddleware 解析并校验 JWT，按角色 × 动作 × namespace 授权。
+func authMiddleware(next http.Handler, o *Options, logger *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if o.Auth == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		path := r.URL.Path
+		if path == "/healthz" || path == "/v1/auth/login" || len(path) >= 6 && path[:6] == "/raft/" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// 用户表为空时放行首 admin 创建（handler 内强制校验一次性 bootstrap token，§6.3）
+		if path == "/v1/auth/user" && r.Method == http.MethodPost && o.Auth.Count() == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		token := bearerToken(r)
+		if token == "" && path == "/ws" { // WS 无法带自定义头，token 走查询参数
+			token = r.URL.Query().Get("token")
+		}
+		if token == "" {
+			writeError(w, http.StatusUnauthorized, "missing token")
+			return
+		}
+		id, err := o.Auth.Authenticate(token)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "invalid token: "+err.Error())
+			return
+		}
+
+		// 动作与 namespace 判定
+		action := authsvc.ActionRead
+		switch {
+		case len(path) >= 13 && path[:13] == "/v1/auth/user":
+			action = authsvc.ActionAdmin
+		case r.Method != http.MethodGet:
+			action = authsvc.ActionWrite
+		}
+		ns := requestNamespace(r)
+		if !o.Auth.Authorize(id, action, ns) {
+			writeError(w, http.StatusForbidden, fmt.Sprintf("role %q is not allowed to %s namespace %q", id.Role, actionName(action), ns))
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityCtxKey{}, id)))
+	})
+}
+
+func bearerToken(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if len(h) > len(prefix) && h[:len(prefix)] == prefix {
+		return h[len(prefix):]
+	}
+	return ""
+}
+
+// requestNamespace 从 query 或 JSON body 提取 namespace（body 读取后回填，不破坏后续 handler）。
+func requestNamespace(r *http.Request) string {
+	ns := r.URL.Query().Get("namespace")
+	if ns != "" {
+		return ns
+	}
+	if r.Method != http.MethodGet && r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodySize))
+		if err == nil {
+			r.Body = io.NopCloser(bytes.NewReader(raw)) // 回填
+			var probe struct {
+				Namespace string `json:"namespace"`
+			}
+			if json.Unmarshal(raw, &probe) == nil && probe.Namespace != "" {
+				return probe.Namespace
+			}
+		}
+	}
+	return defaultNamespace
+}
+
+// IdentityFrom 取认证中间件注入的身份（handler 内需要 admin 校验时用）。
+func IdentityFrom(ctx context.Context) (authsvc.Identity, bool) {
+	id, ok := ctx.Value(identityCtxKey{}).(authsvc.Identity)
+	return id, ok
+}
+
+func actionName(a authsvc.Action) string {
+	switch a {
+	case authsvc.ActionWrite:
+		return "write"
+	case authsvc.ActionAdmin:
+		return "admin"
+	default:
+		return "read"
+	}
+}
+
+// ---------- 中间件：写转发（design-m3 §5） ----------
+
+var forwardClient = &http.Client{Timeout: 3 * time.Second}
+
+func forwardMiddleware(next http.Handler, cluster ClusterInfo, nodeID string, logger *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /raft/* 是节点间 RPC，绝不能当业务写请求转发（否则选举全乱）
+		if cluster == nil || cluster.IsLeader() ||
+			strings.HasPrefix(r.URL.Path, "/raft/") ||
+			r.Header.Get(forwardedHeader) != "" || // 已转发到本节点，不再判断
+			(r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodDelete) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		leader := cluster.LeaderAddr()
+		if leader == "" {
+			writeError(w, http.StatusServiceUnavailable, "no leader yet")
+			return
+		}
+		var body io.Reader
+		if r.Body != nil {
+			body = r.Body
+		}
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, "http://"+leader+r.URL.RequestURI(), body)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "build forward request: "+err.Error())
+			return
+		}
+		req.Header = r.Header.Clone()
+		req.Header.Set(forwardedHeader, nodeID)
+		resp, err := forwardClient.Do(req)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "forward to leader "+leader+": "+err.Error())
+			return
+		}
+		defer resp.Body.Close()
+		for k, vs := range resp.Header {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	})
+}
+
+// ---------- naming DTO 与 handler（M1/M2 语义不变） ----------
+
+type API struct {
+	svc *naming.Service
+	log *slog.Logger
+}
 
 type instanceRequest struct {
 	Namespace   string            `json:"namespace"`
@@ -252,7 +440,7 @@ func (a *API) handleServiceList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, serviceListResponse{Count: total, Services: names})
 }
 
-// ---------- config DTO 与 handler（design-m2 §7） ----------
+// ---------- config handler（M2 + M3 灰度） ----------
 
 type csAPI struct {
 	svc *configsvc.Service
@@ -264,6 +452,14 @@ type configPublishRequest struct {
 	DataID    string `json:"dataId"`
 	Content   string `json:"content"`
 	Format    string `json:"format"`
+}
+
+type betaPublishRequest struct {
+	Namespace string   `json:"namespace"`
+	Group     string   `json:"group"`
+	DataID    string   `json:"dataId"`
+	Content   string   `json:"content"`
+	IPs       []string `json:"ips"`
 }
 
 type configListItem struct {
@@ -284,26 +480,12 @@ func (cs *csAPI) handlePublish(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.Namespace == "" {
-		req.Namespace = defaultNamespace
-	}
-	if req.Group == "" {
-		req.Group = defaultGroup
-	}
-	if !namespaceRe.MatchString(req.Namespace) {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid namespace %q", req.Namespace))
+	key, err := cs.validateKey(w, req.Namespace, req.Group, req.DataID)
+	if err != nil {
 		return
 	}
-	if !groupRe.MatchString(req.Group) {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid group %q", req.Group))
-		return
-	}
-	if !dataIDRe.MatchString(req.DataID) {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid dataId %q", req.DataID))
-		return
-	}
-	if len(req.Content) > maxConfigContent {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("content too large: %d bytes (max %d)", len(req.Content), maxConfigContent))
+	if len(req.Content) > 256<<10 {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("content too large: %d bytes (max %d)", len(req.Content), 256<<10))
 		return
 	}
 	if req.Format == "" {
@@ -315,8 +497,8 @@ func (cs *csAPI) handlePublish(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid format %q: must be text|yaml|json|properties", req.Format))
 		return
 	}
-	err := cs.svc.Publish(r.Context(), configsvc.PublishInput{
-		Namespace: req.Namespace, Group: req.Group, DataID: req.DataID,
+	err = cs.svc.Publish(r.Context(), configsvc.PublishInput{
+		Namespace: key.Namespace, Group: key.Group, DataID: key.DataID,
 		Content: req.Content, Format: req.Format,
 	})
 	if err != nil {
@@ -388,7 +570,81 @@ func (cs *csAPI) handleList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, configListResponse{Count: total, Items: items})
 }
 
-// parseKey 解析并校验 GET/DELETE 的 query 参数（namespace/group/dataId）。
+func (cs *csAPI) handleBetaPublish(w http.ResponseWriter, r *http.Request) {
+	var req betaPublishRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	key, err := cs.validateKey(w, req.Namespace, req.Group, req.DataID)
+	if err != nil {
+		return
+	}
+	if len(req.Content) > 256<<10 {
+		writeError(w, http.StatusBadRequest, "content too large")
+		return
+	}
+	if len(req.IPs) == 0 {
+		writeError(w, http.StatusBadRequest, "ips (whitelist) is required for beta")
+		return
+	}
+	if err := cs.svc.PublishBeta(r.Context(), key, req.Content, req.IPs); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeOK(w)
+}
+
+func (cs *csAPI) handleBetaRelease(w http.ResponseWriter, r *http.Request) {
+	key, ok := cs.parseKey(w, r)
+	if !ok {
+		return
+	}
+	if err := cs.svc.BetaRelease(r.Context(), key); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeOK(w)
+}
+
+func (cs *csAPI) handleBetaAbandon(w http.ResponseWriter, r *http.Request) {
+	key, ok := cs.parseKey(w, r)
+	if !ok {
+		return
+	}
+	if err := cs.svc.BetaAbandon(r.Context(), key); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeOK(w)
+}
+
+// validateKey 校验并补默认值，失败时已写响应。
+func (cs *csAPI) validateKey(w http.ResponseWriter, ns, group, dataID string) (configsvc.Key, error) {
+	if ns == "" {
+		ns = defaultNamespace
+	}
+	if group == "" {
+		group = defaultGroup
+	}
+	if !namespaceRe.MatchString(ns) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid namespace %q", ns))
+		return configsvc.Key{}, errHandled
+	}
+	if !groupRe.MatchString(group) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid group %q", group))
+		return configsvc.Key{}, errHandled
+	}
+	if !dataIDRe.MatchString(dataID) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid dataId %q", dataID))
+		return configsvc.Key{}, errHandled
+	}
+	return configsvc.Key{Namespace: ns, Group: group, DataID: dataID}, nil
+}
+
+// errHandled 哨兵：validateKey 已写响应，调用方直接 return。
+var errHandled = errors.New("handled")
+
+// parseKey 解析并校验 GET/DELETE 的 query 参数。
 func (cs *csAPI) parseKey(w http.ResponseWriter, r *http.Request) (configsvc.Key, bool) {
 	q := r.URL.Query()
 	ns := q.Get("namespace")
@@ -413,6 +669,105 @@ func (cs *csAPI) parseKey(w http.ResponseWriter, r *http.Request) (configsvc.Key
 		return configsvc.Key{}, false
 	}
 	return configsvc.Key{Namespace: ns, Group: group, DataID: dataID}, true
+}
+
+// ---------- auth handler（design-m3 §6） ----------
+
+type authAPI struct {
+	svc *authsvc.Service // 可能 nil（--auth off 时路由不可达）
+}
+
+type loginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (au *authAPI) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if au.svc == nil {
+		writeError(w, http.StatusNotImplemented, "auth disabled")
+		return
+	}
+	var req loginRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	token, expiresAt, err := au.svc.Login(req.Username, req.Password)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "expiresAt": expiresAt})
+}
+
+type userUpsertRequest struct {
+	Username   string   `json:"username"`
+	Password   string   `json:"password"`
+	Role       string   `json:"role"`
+	Namespaces []string `json:"namespaces"`
+}
+
+func (au *authAPI) handleUserUpsert(w http.ResponseWriter, r *http.Request) {
+	if au.svc == nil {
+		writeError(w, http.StatusNotImplemented, "auth disabled")
+		return
+	}
+	var req userUpsertRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// 用户表为空：允许一次性 bootstrap token 创建首个 admin（§6.3）
+	if au.svc.Count() == 0 {
+		if !au.svc.ConsumeBootstrapToken(r.Header.Get("X-Bootstrap-Token")) {
+			writeError(w, http.StatusUnauthorized, "valid X-Bootstrap-Token required to create the first admin")
+			return
+		}
+	} else {
+		id, ok := IdentityFrom(r.Context())
+		if !ok || id.Role != authsvc.RoleAdmin {
+			writeError(w, http.StatusForbidden, "admin only")
+			return
+		}
+	}
+	if err := au.svc.Upsert(r.Context(), "operator", req.Username, req.Password, req.Role, req.Namespaces); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeOK(w)
+}
+
+func (au *authAPI) handleUserDelete(w http.ResponseWriter, r *http.Request) {
+	username := r.URL.Query().Get("username")
+	if username == "" {
+		writeError(w, http.StatusBadRequest, "username is required")
+		return
+	}
+	if err := au.svc.Delete(r.Context(), "operator", username); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeOK(w)
+}
+
+func (au *authAPI) handleUserList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"users": au.svc.List()})
+}
+
+// ---------- operator status（design-m3 §9） ----------
+
+type opAPI struct {
+	cluster ClusterInfo // 可能 nil（单机）
+	nodeID  string
+}
+
+func (op *opAPI) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if op.cluster != nil {
+		writeJSON(w, http.StatusOK, op.cluster.StatusSnapshot())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nodeID": op.nodeID, "state": "leader", "mode": "standalone",
+		"term": 1, "commitIndex": 0, "lastIndex": 0,
+	})
 }
 
 // ---------- 校验与工具 ----------
@@ -470,13 +825,16 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(errorResponse{Code: status, Message: msg})
 }
 
-// writeAPIError 把领域错误映射到 HTTP 状态（§8 错误码表：404/400/500）。
+// writeAPIError 把领域错误映射到 HTTP 状态（§8 错误码表 + M3）。
 func writeAPIError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, naming.ErrInstanceNotFound),
 		errors.Is(err, naming.ErrServiceNotFound),
-		errors.Is(err, configsvc.ErrConfigNotFound):
+		errors.Is(err, configsvc.ErrConfigNotFound),
+		errors.Is(err, authsvc.ErrUserNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, configsvc.ErrNoGray):
+		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal error")
 	}
@@ -509,7 +867,7 @@ func (rec *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hj.Hijack()
 }
 
-// WithMiddleware 套上 recover 与请求日志中间件（§8）；auth 中间件 M3 插入。
+// WithMiddleware 套上 recover 与请求日志中间件；auth 中间件 M3 插入。
 func WithMiddleware(next http.Handler, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()

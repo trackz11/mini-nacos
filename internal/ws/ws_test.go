@@ -205,3 +205,38 @@ func TestConn_SlowConsumer(t *testing.T) {
 		t.Fatal("slow consumer should be dropped")
 	}
 }
+
+// TestWS_GrayPushByWhitelist 灰度：白名单内连接收 beta、名单外收正式版；转正后全员一致（design-m3 §7）。
+func TestWS_GrayPushByWhitelist(t *testing.T) {
+	_, _, cSvc, wsURL := newStack(t)
+	ctx := context.Background()
+	key := configsvc.Key{Namespace: "public", Group: "DEFAULT_GROUP", DataID: "app.yaml"}
+
+	require.NoError(t, cSvc.Publish(ctx, configsvc.PublishInput{
+		Namespace: key.Namespace, Group: key.Group, DataID: key.DataID, Content: "main-v1",
+	}))
+	c := dial(t, wsURL)
+	sendFrame(t, c, Message{Type: TypeConfigSubscribe, Seq: 1, Data: mustJSON(t, configSubData{
+		Namespace: key.Namespace, Group: key.Group, DataID: key.DataID,
+	})})
+	push := mustData[configPushData](t, recvType(t, c, TypeConfigPush))
+	require.Equal(t, "main-v1", push.Content)
+
+	// 白名单不含本机（127.0.0.1）→ 事件推送仍给正式版
+	require.NoError(t, cSvc.PublishBeta(ctx, key, "beta-v9", []string{"10.9.9.9"}))
+	push = mustData[configPushData](t, recvType(t, c, TypeConfigPush))
+	require.Equal(t, "main-v1", push.Content)
+
+	// 白名单包含本机 → 推 beta
+	require.NoError(t, cSvc.PublishBeta(ctx, key, "beta-v9", []string{"127.0.0.1"}))
+	push = mustData[configPushData](t, recvType(t, c, TypeConfigPush))
+	require.Equal(t, "beta-v9", push.Content)
+
+	// 转正：全员收新正式版
+	require.NoError(t, cSvc.BetaRelease(ctx, key))
+	push = mustData[configPushData](t, recvType(t, c, TypeConfigPush))
+	require.Equal(t, "beta-v9", push.Content)
+	cfg, err := cSvc.Get(key.Namespace, key.Group, key.DataID)
+	require.NoError(t, err)
+	require.Nil(t, cfg.Gray)
+}

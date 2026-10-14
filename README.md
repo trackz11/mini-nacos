@@ -6,13 +6,35 @@ Go 实现的简易 Nacos：服务注册中心 + 配置中心。
 
 - [x] M0/M1 工程骨架 + 服务注册发现（单机模式，WAL 持久化，TTL 心跳摘除）
 - [x] M2 配置中心 + WebSocket 推送 + Go SDK（热更新、订阅、客户端负载均衡、断线重连重放）
-- [ ] M3 Raft 集群 + 权限认证 + 灰度发布
+- [x] M3 Raft 集群 + 快照持久化 + 权限认证 + 灰度发布
 
 ## 快速开始
 
 ```bash
 make build
 ./bin/mini-nacos server --port 8848 --data-dir ./data
+```
+
+### 三节点集群（M3）
+
+```bash
+mini-nacos server --node n1 --cluster "n1=127.0.0.1:18871,n2=127.0.0.1:18872,n3=127.0.0.1:18873" --data-dir ./data-n1
+# n2/n3 同理（换 --node/--data-dir/--port）；写请求打到任意节点均可（Follower 自动代理到 Leader）
+
+mini-nacos status --server 127.0.0.1:18871   # state/term/commitIndex/leader
+```
+
+### 鉴权与灰度（--auth 开启后）
+
+```bash
+# 首次启动（用户表为空）日志会打印一次性 bootstrap token；用它创建首个 admin：
+mini-nacos user init --server 127.0.0.1:8848 --bootstrap-token <日志里的token> \
+  --username admin --password secret123
+# 登录换 JWT（curl -X POST /v1/auth/login），此后 CLI 用 --token 或 MININACOS_TOKEN：
+
+mini-nacos config beta --server 127.0.0.1:8848 --token <jwt> \
+  --data-id app.yaml --content 'replicas: 9' --ips 10.1.1.1,10.1.1.2   # 灰度：白名单 IP 先收到
+mini-nacos config beta-release --server 127.0.0.1:8848 --token <jwt> --data-id app.yaml  # 转正
 ```
 
 ### 服务注册发现（REST）
@@ -66,6 +88,7 @@ _ = client.Config().Listen("public", "DEFAULT_GROUP", "app.yaml", func(e mininac
 make test        # 全量单测（-race，服务端 + SDK）
 make accept-m1   # M1 验收：注册→TTL 摘除→幂等→重启僵尸恢复
 make accept-m2   # M2 验收：配置热更新推送→服务推送→重启自动重连
+make accept-m3   # M3 验收：三节点选举→Follower 转发→kill Leader 重选→追平→灰度
 ```
 
 ## 设计要点（一句话版）

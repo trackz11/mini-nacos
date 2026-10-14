@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -13,8 +14,88 @@ func newConfigCmd() *cobra.Command {
 		Use:   "config",
 		Short: "Manage configs on the server",
 	}
-	cmd.AddCommand(newConfigPublishCmd(), newConfigGetCmd(), newConfigDeleteCmd(), newConfigListCmd())
+	cmd.AddCommand(newConfigPublishCmd(), newConfigGetCmd(), newConfigDeleteCmd(), newConfigListCmd(),
+		newConfigBetaCmd(), newConfigBetaReleaseCmd(), newConfigBetaAbandonCmd())
 	return cmd
+}
+
+// ---------- 灰度（design-m3 §7/§9） ----------
+
+func newConfigBetaCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "beta",
+		Short: "Publish a beta (gray) config for whitelisted IPs",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dataID, err := requireDataID(cmd)
+			if err != nil {
+				return err
+			}
+			ns, _ := cmd.Flags().GetString("namespace")
+			group, _ := cmd.Flags().GetString("group")
+			content, _ := cmd.Flags().GetString("content")
+			ipsRaw, _ := cmd.Flags().GetString("ips")
+			var ips []string
+			for _, ip := range strings.Split(ipsRaw, ",") {
+				if ip = strings.TrimSpace(ip); ip != "" {
+					ips = append(ips, ip)
+				}
+			}
+			if content == "" || len(ips) == 0 {
+				return fmt.Errorf("--content and --ips (comma-separated whitelist) are required")
+			}
+			cl := newAPIClient(cmd)
+			body := map[string]any{"namespace": ns, "group": group, "dataId": dataID, "content": content, "ips": ips}
+			if err := cl.doJSON("POST", "/v1/cs/config/beta", body, nil); err != nil {
+				return err
+			}
+			fmt.Printf("beta published %s#%s#%s for %v\n", ns, group, dataID, ips)
+			return nil
+		},
+	}
+	configFlags(cmd)
+	cmd.Flags().String("content", "", "beta content")
+	cmd.Flags().String("ips", "", "comma-separated client IP whitelist")
+	return cmd
+}
+
+func newConfigBetaReleaseCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "beta-release",
+		Short: "Promote beta to the official config (full release)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return betaKeyAction(cmd, "/v1/cs/config/beta/release", "released")
+		},
+	}
+	configFlags(cmd)
+	return cmd
+}
+
+func newConfigBetaAbandonCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "beta-abandon",
+		Short: "Abandon the beta config",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return betaKeyAction(cmd, "/v1/cs/config/beta/abandon", "abandoned")
+		},
+	}
+	configFlags(cmd)
+	return cmd
+}
+
+func betaKeyAction(cmd *cobra.Command, path, verb string) error {
+	dataID, err := requireDataID(cmd)
+	if err != nil {
+		return err
+	}
+	ns, _ := cmd.Flags().GetString("namespace")
+	group, _ := cmd.Flags().GetString("group")
+	cl := newAPIClient(cmd)
+	q := url.Values{"namespace": {ns}, "group": {group}, "dataId": {dataID}}
+	if err := cl.doJSON("POST", path+"?"+q.Encode(), nil, nil); err != nil {
+		return err
+	}
+	fmt.Printf("beta %s %s#%s#%s\n", verb, ns, group, dataID)
+	return nil
 }
 
 func configFlags(cmd *cobra.Command) {

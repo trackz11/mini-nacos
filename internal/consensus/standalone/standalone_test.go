@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,18 +44,18 @@ func testCmd(t *testing.T, n int) consensus.Command {
 	return cmd
 }
 
-func newWAL(t *testing.T, dir string) *storage.WAL {
+func newStore(t *testing.T, dir string) *storage.LogStore {
 	t.Helper()
-	w, err := storage.OpenWAL(dir, "always", 0)
+	s, err := storage.OpenLogStore(dir, dir+"_snap", "always", time.Millisecond)
 	require.NoError(t, err)
-	return w
+	return s
 }
 
 func TestStandalone_ProposeAppliesOnce(t *testing.T) {
 	dir := t.TempDir()
-	wal := newWAL(t, dir)
+	store := newStore(t, dir)
 	sm := &fakeSM{}
-	s, err := New("solo", wal, sm)
+	s, err := New("solo", store, sm)
 	require.NoError(t, err)
 
 	want := []consensus.Command{testCmd(t, 1), testCmd(t, 2), testCmd(t, 3)}
@@ -64,7 +65,7 @@ func TestStandalone_ProposeAppliesOnce(t *testing.T) {
 
 	assert.Len(t, sm.applied, 3)      // 恰好 Apply 3 次
 	assert.Equal(t, want, sm.applied) // 且顺序一致
-	assert.Equal(t, uint64(3), wal.LastIndex())
+	assert.Equal(t, uint64(3), store.LastIndex())
 	assert.Equal(t, "solo", s.LeaderAddr())
 	require.NoError(t, s.Close())
 }
@@ -73,31 +74,31 @@ func TestStandalone_RecoverReplays(t *testing.T) {
 	dir := t.TempDir()
 
 	// 第一轮：写入 2 条后正常关闭
-	wal1 := newWAL(t, dir)
-	s1, err := New("solo", wal1, &fakeSM{})
+	store1 := newStore(t, dir)
+	s1, err := New("solo", store1, &fakeSM{})
 	require.NoError(t, err)
 	require.NoError(t, s1.Propose(context.Background(), testCmd(t, 1)))
 	require.NoError(t, s1.Propose(context.Background(), testCmd(t, 2)))
 	require.NoError(t, s1.Close())
 
 	// 同目录重建：构造即恢复，重放 2 条且重放钩子各调用一次
-	wal2 := newWAL(t, dir)
+	store2 := newStore(t, dir)
 	sm2 := &fakeSM{}
-	s2, err := New("solo", wal2, sm2)
+	s2, err := New("solo", store2, sm2)
 	require.NoError(t, err)
 
 	assert.Equal(t, []consensus.Command{testCmd(t, 1), testCmd(t, 2)}, sm2.applied)
 	assert.Equal(t, 1, sm2.begins)
 	assert.Equal(t, 1, sm2.ends)
-	assert.Equal(t, uint64(2), wal2.LastIndex())
+	assert.Equal(t, uint64(2), store2.LastIndex())
 	require.NoError(t, s2.Close())
 }
 
 func TestStandalone_ApplyErrorPanics(t *testing.T) {
 	dir := t.TempDir()
-	wal := newWAL(t, dir)
+	store := newStore(t, dir)
 	sm := &fakeSM{failOn: consensus.CmdEvict, errOn: errors.New("boom")}
-	s, err := New("solo", wal, sm)
+	s, err := New("solo", store, sm)
 	require.NoError(t, err)
 	defer s.Close()
 

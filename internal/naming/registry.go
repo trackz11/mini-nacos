@@ -3,6 +3,8 @@ package naming
 import (
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -154,6 +156,64 @@ func (r *registry) get(key InstanceKey) (Instance, bool) {
 		return Instance{}, false
 	}
 	return *copyInstance(inst), true
+}
+
+// instanceKeys 返回全部实例 key（接管宽限与快照导出用）。
+func (r *registry) instanceKeys() []InstanceKey {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]InstanceKey, 0, len(r.instances))
+	ks := make([]string, 0, len(r.instances))
+	for k := range r.instances {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	for _, k := range ks {
+		out = append(out, parseKey(k))
+	}
+	return out
+}
+
+// allInstances 返回按 Key 排序的全量实例拷贝（快照导出用）。
+func (r *registry) allInstances() []*Instance {
+	r.mu.RLock()
+	out := make([]*Instance, 0, len(r.instances))
+	for _, in := range r.instances {
+		out = append(out, copyInstance(in))
+	}
+	r.mu.RUnlock()
+	sortInstances(out)
+	return out
+}
+
+// restoreFrom 快照恢复：清空后按实例列表重建（服务随实例派生；不发事件）。
+func (r *registry) restoreFrom(insts []*Instance) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.services = map[string]*serviceMeta{}
+	r.instances = map[string]*Instance{}
+	for _, in := range insts {
+		c := copyInstance(in)
+		key := c.key()
+		sk := serviceKey(c.Namespace, c.ServiceName)
+		svc, ok := r.services[sk]
+		if !ok {
+			svc = &serviceMeta{Namespace: c.Namespace, Name: c.ServiceName, keys: map[string]struct{}{}}
+			r.services[sk] = svc
+		}
+		svc.keys[key.String()] = struct{}{}
+		r.instances[key.String()] = c
+	}
+}
+
+// parseKey 还原 "ns#svc#ip#port"（接管宽限遍历用）。
+func parseKey(s string) InstanceKey {
+	parts := strings.SplitN(s, "#", 4)
+	if len(parts) != 4 {
+		return InstanceKey{}
+	}
+	port, _ := strconv.Atoi(parts[3])
+	return InstanceKey{Namespace: parts[0], ServiceName: parts[1], IP: parts[2], Port: port}
 }
 
 // snapshotInstances 返回按 Key 排序的全量拷贝；服务不存在时返回 ErrServiceNotFound。

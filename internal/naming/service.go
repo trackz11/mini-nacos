@@ -2,6 +2,7 @@ package naming
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -170,6 +171,31 @@ func (s *Service) ListServices(ns string, offset, limit int) ([]string, int) {
 // Subscribe 订阅实例变更事件（M2 由 WS 网关订阅并转推）。
 func (s *Service) Subscribe(fn func(ChangeEvent)) {
 	s.notifier.Subscribe(fn)
+}
+
+// SetLeaseCheckEnabled 启停 TTL 巡检（集群模式：仅 Leader 开启，design-m3 §4.8）。
+func (s *Service) SetLeaseCheckEnabled(on bool) { s.lease.SetEnabled(on) }
+
+// TakeoverLeases 接管宽限：为注册表全部实例从 now 重建租约；
+// 新 Leader 上任时在开启巡检前调用，避免全量误摘（design-m3 §4.8）。
+func (s *Service) TakeoverLeases() {
+	s.lease.resetAll(s.reg.instanceKeys())
+}
+
+// SnapshotData 快照导出：全部实例（含健康态，不含运行态租约）。
+func (s *Service) SnapshotData() ([]byte, error) {
+	insts := s.reg.allInstances()
+	return json.Marshal(insts)
+}
+
+// RestoreData 快照恢复：清空注册表后重建（不发事件；租约由 TakeoverLeases/心跳建立）。
+func (s *Service) RestoreData(data []byte) error {
+	var insts []*Instance
+	if err := json.Unmarshal(data, &insts); err != nil {
+		return err
+	}
+	s.reg.restoreFrom(insts)
+	return nil
 }
 
 // Apply 实现 consensus.StateMachine：registry 变更 → lease 副作用 → 事件发布。

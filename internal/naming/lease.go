@@ -3,6 +3,7 @@ package naming
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zelinw/mini-nacos/internal/config"
@@ -11,12 +12,14 @@ import (
 
 // leaseManager 心跳租约。lastBeat 是运行态：不进 WAL、重启从 now 重建
 // （僵尸实例语义见规格 §6）；巡检绝不直接改内存，只产生命令走 Propose（§7.3）。
+// M3 集群模式：巡检仅在 Leader 使能（SetEnabled），Leader 切换时先接管宽限再开启。
 type leaseManager struct {
 	mu       sync.Mutex
 	lastBeat map[InstanceKey]time.Time
 	cfg      config.HeartbeatConfig
 	reg      *registry // 只读访问实例健康态
 	propose  func(ctx context.Context, cmd consensus.Command) error
+	enabled  atomic.Bool // 集群模式随领导权启停；单机模式恒 true
 
 	wg sync.WaitGroup
 }
@@ -56,7 +59,9 @@ func (m *leaseManager) Remove(key InstanceKey) {
 }
 
 // Start 启动巡检协程；Close 等它退出（§7.6：lease.mu 与 registry 锁禁止同持）。
+// 协程常驻，是否真正巡检由 enabled 控制（集群模式随领导权启停）。
 func (m *leaseManager) Start(ctx context.Context) {
+	m.enabled.Store(true)
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -67,6 +72,9 @@ func (m *leaseManager) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
+				if !m.enabled.Load() {
+					continue
+				}
 				m.checkOnce(ctx, now)
 			}
 		}
@@ -74,6 +82,21 @@ func (m *leaseManager) Start(ctx context.Context) {
 }
 
 func (m *leaseManager) Close() { m.wg.Wait() }
+
+// SetEnabled 启停巡检（集群模式：仅 Leader 开启）。
+func (m *leaseManager) SetEnabled(on bool) { m.enabled.Store(on) }
+
+// resetAll 接管宽限：为注册表里的全部实例建立从 now 起算的租约。
+// 新 Leader 的 lastBeat 是空的（心跳只落在旧 Leader），实例仅存在于状态机——
+// 不重建租约会让巡检立刻把全部实例判超时摘除（design-m3 §4.8）。
+func (m *leaseManager) resetAll(keys []InstanceKey) {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, k := range keys {
+		m.lastBeat[k] = now
+	}
+}
 
 // checkOnce 全量扫描租约（1 万实例 O(n) 微秒级，>10 万再换时间轮）：
 // 过期且健康 → Propose MarkUnhealthy；超过 EvictAfter → Propose Evict。

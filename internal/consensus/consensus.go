@@ -20,6 +20,15 @@ const (
 	// M2：配置中心命令（design-m2 §4.1），由 configsvc 应用
 	CmdPublishConfig CommandType = "PublishConfig"
 	CmdDeleteConfig  CommandType = "DeleteConfig"
+	// M3：认证与灰度命令（design-m3 §4.7），分别由 authsvc / configsvc 应用
+	CmdUpsertUser  CommandType = "UpsertUser"
+	CmdDeleteUser  CommandType = "DeleteUser"
+	CmdPublishBeta CommandType = "PublishBeta"
+	CmdBetaRelease CommandType = "BetaRelease"
+	CmdBetaAbandon CommandType = "BetaAbandon"
+	// CmdNoop Raft Leader 上任时写入的占位命令（使先前 term 的条目可被提交）；
+	// 由 Router 内部消化，不分发到业务状态机。
+	CmdNoop CommandType = "Noop"
 )
 
 // Command 是写操作的唯一载体；Payload 用 RawMessage 保证嵌套 JSON 可读。
@@ -48,6 +57,13 @@ func DecodePayload(c Command, v any) error {
 // StateMachine 由一致性层串行调用 Apply；实现必须幂等（§7.2），且 Apply 内只做纯内存操作。
 type StateMachine interface{ Apply(cmd Command) error }
 
+// SnapshotProvider 可选能力（M3）：状态机全量导出/恢复，供 Raft 快照与落后节点追平；
+// Restore 实现内部自行抑制重放期事件。
+type SnapshotProvider interface {
+	Snapshot() ([]byte, error)
+	Restore(data []byte) error
+}
+
 // Consensus 写路径的唯一入口；单机实现全程串行，天然满足单写者。
 type Consensus interface {
 	Propose(ctx context.Context, cmd Command) error // 提交并等待应用完成
@@ -55,7 +71,7 @@ type Consensus interface {
 	Close() error
 }
 
-// NotLeaderError M1 不会产生；为 M3 写请求重定向到 Leader 预留。
+// NotLeaderError M1 不会产生；M3 集群下 Follower Propose 返回，Leader 为已知地址（空表示选举中）。
 type NotLeaderError struct{ Leader string }
 
 func (e *NotLeaderError) Error() string {

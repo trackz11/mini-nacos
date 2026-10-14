@@ -13,4 +13,7 @@ accept-m1: build
 accept-m2: build
 	./scripts/accept-m2.sh
 
-.PHONY: build test lint accept-m1 accept-m2
+accept-m3: build
+	./scripts/accept-m3.sh
+
+.PHONY: build test lint accept-m1 accept-m2 accept-m3

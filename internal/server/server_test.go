@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zelinw/mini-nacos/internal/authsvc"
 	"github.com/zelinw/mini-nacos/internal/config"
 	"github.com/zelinw/mini-nacos/internal/configsvc"
 	"github.com/zelinw/mini-nacos/internal/consensus"
@@ -34,7 +35,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *naming.Service, *configsvc.
 	svc.BindConsensus(&fakeCons{sm: svc})
 	cfgSvc := configsvc.New(log)
 	cfgSvc.BindConsensus(&fakeCons{sm: cfgSvc})
-	ts := httptest.NewServer(WithMiddleware(New(svc, cfgSvc, "solo", nil, log), log))
+	ts := httptest.NewServer(New(Options{Naming: svc, Config: cfgSvc, NodeID: "solo", Logger: log}))
 	t.Cleanup(ts.Close)
 	return ts, svc, cfgSvc
 }
@@ -249,4 +250,149 @@ func TestConfigEndpoints(t *testing.T) {
 		pub(map[string]any{"dataId": "ok.yaml", "content": strings.Repeat("a", 256<<10+1)}).StatusCode)
 	require.Equal(t, http.StatusBadRequest,
 		pub(map[string]any{"dataId": "ok.yaml", "content": "x", "format": "xml"}).StatusCode)
+}
+
+// ---------- M3：认证与转发 ----------
+
+// fakeCluster 转发测试用 ClusterInfo。
+type fakeCluster struct {
+	leader bool
+	addr   string
+}
+
+func (f fakeCluster) IsLeader() bool     { return f.leader }
+func (f fakeCluster) LeaderAddr() string { return f.addr }
+func (f fakeCluster) StatusSnapshot() any {
+	return map[string]any{"state": "fake", "leader": f.addr}
+}
+
+func newAuthServer(t *testing.T) (*httptest.Server, *authsvc.Service) {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	hb := config.HeartbeatConfig{LeaseTTL: time.Hour, EvictAfter: time.Hour, CheckEvery: time.Hour}
+	svc := naming.New(hb, nil, log)
+	svc.BindConsensus(&fakeCons{sm: svc})
+	cfgSvc := configsvc.New(log)
+	cfgSvc.BindConsensus(&fakeCons{sm: cfgSvc})
+	authSvc := authsvc.New([]byte("test-secret"), log)
+	authSvc.BindConsensus(&fakeCons{sm: authSvc})
+	ts := httptest.NewServer(New(Options{Naming: svc, Config: cfgSvc, Auth: authSvc, NodeID: "solo", Logger: log}))
+	t.Cleanup(ts.Close)
+	return ts, authSvc
+}
+
+// TestAuth_LoginRolesAndBootstrap 认证全链路：bootstrap token 建首 admin、
+// login 换 token、角色 401/403（design-m3 §12）。
+func TestAuth_LoginRolesAndBootstrap(t *testing.T) {
+	ts, authSvc := newAuthServer(t)
+	post := func(path string, body any, hdr map[string]string) *http.Response {
+		resp, _ := doJSONWithHeader(t, http.MethodPost, ts.URL+path, body, hdr)
+		return resp
+	}
+
+	// 无 token → 401；healthz 豁免
+	resp, _ := doJSON(t, http.MethodGet, ts.URL+"/v1/ns/service/list", nil)
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodGet, ts.URL+"/healthz", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// 错误密码 → 401
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/auth/login", map[string]string{"username": "admin", "password": "bad"})
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+	// bootstrap token 创建首个 admin；token 一次性
+	boot := authSvc.IssueBootstrapToken()
+	resp = post("/v1/auth/user",
+		map[string]any{"username": "admin", "password": "secret123", "role": "admin"},
+		map[string]string{"X-Bootstrap-Token": boot})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp = post("/v1/auth/user",
+		map[string]any{"username": "x", "password": "secret123", "role": "reader"},
+		map[string]string{"X-Bootstrap-Token": boot})
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+	// login → admin token；创建 reader
+	resp, raw := doJSON(t, http.MethodPost, ts.URL+"/v1/auth/login", map[string]string{"username": "admin", "password": "secret123"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var lr struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &lr))
+	adminHdr := map[string]string{"Authorization": "Bearer " + lr.Token}
+
+	resp = post("/v1/auth/user",
+		map[string]any{"username": "reader1", "password": "secret123", "role": "reader", "namespaces": []string{"public"}}, adminHdr)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// reader：读 OK、写 403、用户管理 403
+	_, rr := doJSON(t, http.MethodPost, ts.URL+"/v1/auth/login", map[string]string{"username": "reader1", "password": "secret123"})
+	require.NoError(t, json.Unmarshal([]byte(rr), &lr))
+	readerHdr := map[string]string{"Authorization": "Bearer " + lr.Token}
+
+	resp, _ = doJSONWithHeader(t, http.MethodGet, ts.URL+"/v1/ns/service/list", nil, readerHdr)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = doJSONWithHeader(t, http.MethodPost, ts.URL+"/v1/ns/instance",
+		map[string]any{"serviceName": "svc", "ip": "10.0.0.1", "port": 8080}, readerHdr)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	resp = post("/v1/auth/user", map[string]any{"username": "z", "password": "secret123", "role": "reader"}, readerHdr)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+}
+
+// TestForward_WriteProxy Follower 写请求代理到 Leader、无 Leader 503。
+func TestForward_WriteProxy(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	hb := config.HeartbeatConfig{LeaseTTL: time.Hour, EvictAfter: time.Hour, CheckEvery: time.Hour}
+	mkSrv := func(cluster fakeCluster) *httptest.Server {
+		svc := naming.New(hb, nil, log)
+		svc.BindConsensus(&fakeCons{sm: svc})
+		cfgSvc := configsvc.New(log)
+		cfgSvc.BindConsensus(&fakeCons{sm: cfgSvc})
+		ts := httptest.NewServer(New(Options{Naming: svc, Config: cfgSvc, NodeID: "f", Cluster: cluster, Logger: log}))
+		t.Cleanup(ts.Close)
+		return ts
+	}
+	leaderTS := mkSrv(fakeCluster{leader: true})
+	leaderAddr := strings.TrimPrefix(leaderTS.URL, "http://")
+	followerTS := mkSrv(fakeCluster{leader: false, addr: leaderAddr})
+	noLeaderTS := mkSrv(fakeCluster{leader: false})
+
+	// 打到 Follower 的注册被代理到 Leader
+	resp, _ := doJSON(t, http.MethodPost, followerTS.URL+"/v1/ns/instance",
+		map[string]any{"serviceName": "fwd-svc", "ip": "10.0.0.1", "port": 8080})
+	require.Equal(t, http.StatusOK, resp.StatusCode, "write on follower should proxy to leader")
+	resp, raw := doJSON(t, http.MethodGet, leaderTS.URL+"/v1/ns/instance/list?serviceName=fwd-svc", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, raw, "10.0.0.1")
+
+	// GET 不转发（本地最终一致读）：本测试中 follower 的状态机与 leader 无日志关联，
+	// 本地查不到刚代理写入的实例 → 404 属预期
+	resp, _ = doJSON(t, http.MethodGet, followerTS.URL+"/v1/ns/instance/list?serviceName=fwd-svc", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	// 选举中 → 503
+	resp, _ = doJSON(t, http.MethodPost, noLeaderTS.URL+"/v1/ns/instance",
+		map[string]any{"serviceName": "x", "ip": "10.0.0.2", "port": 8080})
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+}
+
+func doJSONWithHeader(t *testing.T, method, url string, body any, hdr map[string]string) (*http.Response, string) {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		require.NoError(t, err)
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, url, rd)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	return resp, string(raw)
 }

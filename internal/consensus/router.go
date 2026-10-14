@@ -19,8 +19,11 @@ func (r *Router) Register(ct CommandType, sm StateMachine) {
 	r.handlers[ct] = sm
 }
 
-// Apply 按命令类型分发；未知类型返回错误。
+// Apply 按命令类型分发；Noop 由一致性层产生、直接消化；未知类型返回错误。
 func (r *Router) Apply(cmd Command) error {
+	if cmd.Type == CmdNoop {
+		return nil
+	}
 	sm, ok := r.handlers[cmd.Type]
 	if !ok {
 		return fmt.Errorf("consensus: no state machine registered for command %q", cmd.Type)
