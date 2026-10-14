@@ -7,6 +7,7 @@ package bootstrap
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,8 +29,11 @@ import (
 	"github.com/zelinw/mini-nacos/internal/naming"
 	"github.com/zelinw/mini-nacos/internal/nssvc"
 	"github.com/zelinw/mini-nacos/internal/raft"
+	"github.com/zelinw/mini-nacos/internal/ratelimit"
 	"github.com/zelinw/mini-nacos/internal/server"
 	"github.com/zelinw/mini-nacos/internal/storage"
+	"github.com/zelinw/mini-nacos/internal/tlsconf"
+	"github.com/zelinw/mini-nacos/internal/tracing"
 	"github.com/zelinw/mini-nacos/internal/ws"
 )
 
@@ -233,6 +237,44 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 	}
 	go pollGauges(ctx, svc, cfgSvc, raftNode)
 
+	// M7 契约装配：限流（0 = Noop，行为与 M6 一致）与 trace（恒启用默认实现）
+	limiter := ratelimit.Noop()
+	if cfg.RateLimit > 0 {
+		burst := cfg.RateBurst
+		if burst == 0 {
+			burst = cfg.RateLimit
+		}
+		limiter = ratelimit.PerIP(float64(cfg.RateLimit), burst)
+	}
+
+	// M7 TLS：Source 契约（dev 自签 / 文件证书），off = 纯 HTTP
+	var tlsCfg *tls.Config
+	switch cfg.TLSMode {
+	case "dev":
+		src := tlsconf.DevSelfSigned()
+		tlsCfg, err = src.TLSConfig()
+		if err == nil {
+			// 导出自签证书供 CLI --tls-ca / SDK RootCAs 加载（可验证信任，不提供跳过校验的捷径）
+			certPath := filepath.Join(cfg.DataDir, "dev-cert.pem")
+			if err = os.MkdirAll(cfg.DataDir, 0o755); err == nil {
+				err = src.WriteCertPEM(certPath)
+			}
+			if err == nil {
+				logger.Info("tls enabled (dev self-signed; export for clients)",
+					slog.String("cert", certPath))
+			}
+		}
+	case "file":
+		tlsCfg, err = tlsconf.FromFiles(cfg.TLSCert, cfg.TLSKey).TLSConfig()
+		if err == nil {
+			logger.Info("tls enabled", slog.String("mode", cfg.TLSMode))
+		}
+	}
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("tls: %w", err)
+	}
+
 	gw := ws.New(cfgSvc, svc, logger)
 
 	a := &app{
@@ -256,8 +298,11 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 				ConsoleFS:     frontend.Dist(),
 				Reader:        reader,
 				Metrics:       metrics.Default,
+				Tracer:        tracing.Default(),
+				Limiter:       limiter,
 				Logger:        logger,
 			}),
+			TLSConfig:         tlsCfg,
 			ReadHeaderTimeout: 5 * time.Second,
 		},
 	}
@@ -324,7 +369,14 @@ func Run(ctx context.Context, cfg *config.Config) error {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		if err := a.srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		// TLS 配置已挂在 srv.TLSConfig（REST 与 /ws 的 wss 同时生效）
+		var err error
+		if a.srv.TLSConfig != nil {
+			err = a.srv.ListenAndServeTLS("", "")
+		} else {
+			err = a.srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 			return
 		}

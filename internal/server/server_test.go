@@ -23,6 +23,7 @@ import (
 	"github.com/zelinw/mini-nacos/internal/metrics"
 	"github.com/zelinw/mini-nacos/internal/naming"
 	"github.com/zelinw/mini-nacos/internal/nssvc"
+	"github.com/zelinw/mini-nacos/internal/tracing"
 )
 
 // fakeCons 提交即应用，模拟 standalone 的服务态路径。
@@ -40,7 +41,10 @@ func newTestServer(t *testing.T) (*httptest.Server, *naming.Service, *configsvc.
 	svc.BindConsensus(&fakeCons{sm: svc})
 	cfgSvc := configsvc.New(log)
 	cfgSvc.BindConsensus(&fakeCons{sm: cfgSvc})
-	ts := httptest.NewServer(New(Options{Naming: svc, Config: cfgSvc, NodeID: "solo", Logger: log}))
+	ts := httptest.NewServer(New(Options{
+		Naming: svc, Config: cfgSvc, NodeID: "solo",
+		Tracer: tracing.Default(), Logger: log,
+	}))
 	t.Cleanup(ts.Close)
 	return ts, svc, cfgSvc
 }
@@ -560,6 +564,62 @@ func TestPersistentInstanceRegister(t *testing.T) {
 	// Beat 持久实例：no-op 返回 200（SDK 心跳循环兼容）
 	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/v1/ns/beat", regBody("db-svc", "127.0.0.1", 8848))
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+// ---------- M7：trace 与限流中间件（design-m7 §2/§3） ----------
+
+// fakeLimiter 可编程限流器：deny 中的 key 拒绝。
+type fakeLimiter struct{ deny map[string]bool }
+
+func (f *fakeLimiter) Allow(key string) bool { return !f.deny[key] }
+
+func TestTraceMiddleware(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+	tr := tracing.Default()
+
+	// 无入站头 → 生成并回写
+	resp, _ := doJSON(t, http.MethodGet, ts.URL+"/healthz", nil)
+	id := resp.Header.Get(tr.Header())
+	require.NotEmpty(t, id)
+	require.Len(t, id, 32)
+
+	// 合法入站 id → 沿用回显
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/healthz", nil)
+	req.Header.Set(tr.Header(), "my-trace-id-123")
+	resp2, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp2.Body.Close()
+	require.Equal(t, "my-trace-id-123", resp2.Header.Get(tr.Header()))
+
+	// 非法入站（控制字符/超长）→ 重新生成
+	bad, _ := http.NewRequest(http.MethodGet, ts.URL+"/healthz", nil)
+	bad.Header.Set(tr.Header(), strings.Repeat("x", 100))
+	resp3, err := http.DefaultClient.Do(bad)
+	require.NoError(t, err)
+	defer resp3.Body.Close()
+	require.Len(t, resp3.Header.Get(tr.Header()), 32)
+}
+
+func TestRateLimitMiddleware(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	// 真实 httptest 服务的对端是本机回环地址，按 127.0.0.1 维度拒绝
+	limited := rateLimitMiddleware(ok, &fakeLimiter{deny: map[string]bool{"127.0.0.1": true}})
+	ts := httptest.NewServer(limited)
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/v1/ns/service/list")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	require.Equal(t, "1", resp.Header.Get("Retry-After"))
+
+	// 豁免路径：/raft/* 与 /healthz 不受限
+	for _, path := range []string{"/raft/vote", "/healthz"} {
+		respE, err := http.Get(ts.URL + path)
+		require.NoError(t, err)
+		_ = respE.Body.Close()
+		require.Equal(t, http.StatusOK, respE.StatusCode, "path %s must be exempt", path)
+	}
 }
 
 // ---------- M5：命名空间 / 订阅 / 导入导出 / 控制台静态（design-m5） ----------

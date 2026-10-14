@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"math/rand"
@@ -23,13 +24,14 @@ const (
 
 // WSConfig wsTransport 参数。
 type WSConfig struct {
-	Addr       string        // 服务地址 host:port，连接 ws://<Addr>/ws；Servers 非 nil 时忽略
-	Servers    *Servers      // 多服务端地址；nil = 单地址模式（只用 Addr）
-	Token      string        // 鉴权 token；非空时拨号 URL 追加 ?token=<url-encoded>
-	BackoffMin time.Duration // 重连退避下限
-	BackoffMax time.Duration // 重连退避上限
-	PingPeriod time.Duration // ping 周期；同时决定读空闲超时（3 倍）
-	Jitter     float64       // 退避抖动幅度（0.2 = ±20%）
+	Addr            string        // 服务地址 host:port，连接 ws://<Addr>/ws；Servers 非 nil 时忽略
+	Servers         *Servers      // 多服务端地址；nil = 单地址模式（只用 Addr）
+	Token           string        // 鉴权 token；非空时拨号 URL 追加 ?token=<url-encoded>
+	BackoffMin      time.Duration // 重连退避下限
+	BackoffMax      time.Duration // 重连退避上限
+	PingPeriod      time.Duration // ping 周期；同时决定读空闲超时（3 倍）
+	Jitter          float64       // 退避抖动幅度（0.2 = ±20%）
+	TLSClientConfig *tls.Config   // 非空 = wss + 该 TLS 配置（M7）
 }
 
 // DefaultWSConfig 返回 §8.1 默认参数：1s 起、×2、上限 30s、±20% 抖动、20s ping。
@@ -80,7 +82,11 @@ func (t *wsTransport) dialURL() string {
 	if t.cfg.Servers != nil {
 		addr = t.cfg.Servers.Current()
 	}
-	u := url.URL{Scheme: "ws", Host: addr, Path: "/ws"}
+	scheme := "ws"
+	if t.cfg.TLSClientConfig != nil {
+		scheme = "wss"
+	}
+	u := url.URL{Scheme: scheme, Host: addr, Path: "/ws"}
 	if t.cfg.Token != "" {
 		q := url.Values{}
 		q.Set("token", t.cfg.Token)
@@ -163,9 +169,12 @@ func (t *wsTransport) supervise(dead chan struct{}) {
 	}
 }
 
-// dialOnce 单次拨号。
+// dialOnce 单次拨号；TLSClientConfig 非空时走 wss。
 func (t *wsTransport) dialOnce(ctx context.Context) (*websocket.Conn, error) {
 	d := &websocket.Dialer{HandshakeTimeout: dialTimeout}
+	if t.cfg.TLSClientConfig != nil {
+		d.TLSClientConfig = t.cfg.TLSClientConfig
+	}
 	conn, _, err := d.DialContext(ctx, t.dialURL(), nil)
 	if err != nil {
 		return nil, err

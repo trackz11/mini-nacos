@@ -54,13 +54,21 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 }
 
+// scheme HTTP 基址协议；WithTLSClient 时为 https（M7）。
+func (c *Client) scheme() string {
+	if c.opts.tlsCfg != nil {
+		return "https"
+	}
+	return "http"
+}
+
 // doOnce 向当前地址发一次请求。
 func (c *Client) doOnce(ctx context.Context, method, path string, payload []byte, out any) error {
 	var rd io.Reader
 	if payload != nil {
 		rd = bytes.NewReader(payload) // body 不可重复读，每次尝试重建 reader
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://"+c.pick.Current()+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, c.scheme()+"://"+c.pick.Current()+path, rd)
 	if err != nil {
 		return err
 	}

@@ -28,6 +28,11 @@ const (
 	envProbeIntvl = "MININACOS_PROBE_INTERVAL"
 	envProbeTout  = "MININACOS_PROBE_TIMEOUT"
 	envProbeFail  = "MININACOS_PROBE_UNHEALTHY_AFTER"
+	envTLSMode    = "MININACOS_TLS"
+	envTLSCert    = "MININACOS_TLS_CERT"
+	envTLSKey     = "MININACOS_TLS_KEY"
+	envRateLimit  = "MININACOS_RATE_LIMIT"
+	envRateBurst  = "MININACOS_RATE_BURST"
 )
 
 // Config 服务端全部启动配置。
@@ -41,7 +46,13 @@ type Config struct {
 	LogLevel   string   // debug|info|warn|error
 	Auth       bool     // M3：开启 JWT 鉴权
 	AuthSecret string   // JWT 密钥；空则自动生成并落 {DataDir}/auth-secret
-	Heartbeat  HeartbeatConfig
+	// M7：TLS 与限流（design-m7），默认零值 = 关闭，行为与 M6 一致
+	TLSMode   string // off|dev|file
+	TLSCert   string // file 模式证书 PEM
+	TLSKey    string // file 模式私钥 PEM
+	RateLimit int    // 每 IP 每秒请求数；0 = 不限流
+	RateBurst int    // 每 IP 桶容量；0 = 取 RateLimit
+	Heartbeat HeartbeatConfig
 }
 
 // HeartbeatConfig 租约与巡检参数。
@@ -72,6 +83,11 @@ func RegisterFlags(fs *pflag.FlagSet) {
 	fs.String("log-level", "info", "log level: debug|info|warn|error")
 	fs.String("auth", "false", "enable JWT auth (M3)")
 	fs.String("auth-secret", "", "JWT secret; auto-generated and stored under data-dir if empty")
+	fs.String("tls", "off", `TLS mode: "off", "dev" (in-memory self-signed) or "file" (M7)`)
+	fs.String("tls-cert", "", "TLS certificate PEM file (tls=file)")
+	fs.String("tls-key", "", "TLS private key PEM file (tls=file)")
+	fs.String("rate-limit", "0", "per-IP requests per second; 0 disables rate limiting (M7)")
+	fs.String("rate-burst", "0", "per-IP token bucket burst; defaults to rate-limit (M7)")
 }
 
 // Load 按「默认值 → env → flag」优先级解析配置，最后统一校验。
@@ -164,6 +180,34 @@ func Load(fs *pflag.FlagSet) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	tlsMode, err := resolve(fs, "tls", envTLSMode)
+	if err != nil {
+		return nil, err
+	}
+	tlsCert, err := resolve(fs, "tls-cert", envTLSCert)
+	if err != nil {
+		return nil, err
+	}
+	tlsKey, err := resolve(fs, "tls-key", envTLSKey)
+	if err != nil {
+		return nil, err
+	}
+	rateLimitStr, err := resolve(fs, "rate-limit", envRateLimit)
+	if err != nil {
+		return nil, err
+	}
+	rateLimit, err := strconv.Atoi(rateLimitStr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid rate-limit %q: must be an integer", rateLimitStr)
+	}
+	rateBurstStr, err := resolve(fs, "rate-burst", envRateBurst)
+	if err != nil {
+		return nil, err
+	}
+	rateBurst, err := strconv.Atoi(rateBurstStr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid rate-burst %q: must be an integer", rateBurstStr)
+	}
 
 	cfg := &Config{
 		Port:       port,
@@ -175,6 +219,11 @@ func Load(fs *pflag.FlagSet) (*Config, error) {
 		LogLevel:   logLevel,
 		Auth:       auth,
 		AuthSecret: authSecret,
+		TLSMode:    tlsMode,
+		TLSCert:    tlsCert,
+		TLSKey:     tlsKey,
+		RateLimit:  rateLimit,
+		RateBurst:  rateBurst,
 		Heartbeat: HeartbeatConfig{
 			LeaseTTL:            leaseTTL,
 			EvictAfter:          evictAfter,
@@ -222,6 +271,22 @@ func (c *Config) validate() error {
 	}
 	if c.Heartbeat.ProbeUnhealthyAfter < 0 {
 		return fmt.Errorf("invalid probe-unhealthy-after %d: must be >= 0", c.Heartbeat.ProbeUnhealthyAfter)
+	}
+	switch c.TLSMode {
+	case "", "off":
+		c.TLSMode = "off"
+	case "dev", "file":
+	default:
+		return fmt.Errorf("invalid tls %q: must be off|dev|file", c.TLSMode)
+	}
+	if c.TLSMode == "file" && (c.TLSCert == "" || c.TLSKey == "") {
+		return fmt.Errorf("invalid tls config: tls=file requires --tls-cert and --tls-key")
+	}
+	if c.RateLimit < 0 {
+		return fmt.Errorf("invalid rate-limit %d: must be >= 0", c.RateLimit)
+	}
+	if c.RateBurst < 0 {
+		return fmt.Errorf("invalid rate-burst %d: must be >= 0", c.RateBurst)
 	}
 	// 集群：空 = 单机；非空 = 3 或 5 个 "name=host:port"，--node 必须在成员表内
 	if n := len(c.Cluster); n != 0 {

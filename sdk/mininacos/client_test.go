@@ -2,6 +2,8 @@ package mininacos
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -124,4 +126,32 @@ func TestClient_HTTPFailoverNetError(t *testing.T) {
 	cfg, err := c.Config().Get(context.Background(), "public", "DEFAULT_GROUP", "app.yaml")
 	require.NoError(t, err)
 	require.Equal(t, "from-b", cfg.Content)
+}
+
+// TestClient_TLS https（注册）与 wss（拨号）在可信 CA 下全链路可用（M7）。
+func TestClient_TLS(t *testing.T) {
+	var registered sync.Map // path → 是否带 Bearer（这里只验证到达）
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/ns/instance", func(w http.ResponseWriter, r *http.Request) {
+		registered.Store("instance", true)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.Handle("GET /ws", keepaliveWS(websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}))
+	ts := httptest.NewUnstartedServer(mux)
+	ts.EnableHTTP2 = false
+	ts.StartTLS()
+	defer ts.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(ts.Certificate())
+	addr := strings.TrimPrefix(ts.URL, "https://")
+
+	c, err := NewClient(addr, WithTLSClient(&tls.Config{RootCAs: pool}))
+	require.NoError(t, err)
+	defer c.Close()
+
+	require.NoError(t, c.Naming().Register(context.Background(), "order-svc", "10.0.0.1", 8080))
+	_, reached := registered.Load("instance")
+	require.True(t, reached, "https register must reach the TLS server")
 }

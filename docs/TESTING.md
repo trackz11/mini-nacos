@@ -8,6 +8,7 @@
 | v1.1 | 2026-10-14 | zelin | M4 增量：配置历史/回滚（§3.3）、SDK 鉴权与多地址（§4/§6）、/metrics 与线性一致读（§8） |
 | v1.2 | 2026-10-15 | zelin | M5 增量：命名空间管理、订阅查询、配置导入导出（§9）、Web 控制台（§9.4） |
 | v1.3 | 2026-10-15 | zelin | M6 增量：服务级元数据/防雪崩、权重热调、持久实例服务端探测（§10） |
+| v1.4 | 2026-10-15 | zelin | M7 增量：TLS（dev 自签/文件证书）、请求级 trace、每 IP 限流（§11） |
 
 ---
 
@@ -35,7 +36,7 @@ pkill -f "mini-nacos server" ; sleep 1
 make test
 ```
 
-**预期**：`ok` 开头共 **16 行**（internal 13 个包 + sdk 3 个包），无 FAIL。关键覆盖点：
+**预期**：`ok` 开头共 **19 行**（internal 16 个包 + sdk 3 个包），无 FAIL。关键覆盖点：
 
 | 包 | 验证内容 |
 |---|---|
@@ -48,7 +49,10 @@ make test
 | server | 校验表、认证 401/403、Follower 转发与 503、/metrics 输出、线性一致读头标注、命名空间/订阅/导入导出/控制台静态回退 |
 | ws | 订阅差异推送、服务推送、慢消费者断开、灰度白名单推送、订阅快照 |
 | metrics | 文本格式渲染、计数累加、label 转义与排序 |
-| sdk | 重连重放、digest 去重、自动心跳重注册、加权轮询、热更新、token 透传、多地址 failover |
+| tlsconf | TLS Source 契约：dev 自签（SAN/有效期/真握手+RootCAs 信任）、证书导出、文件证书加载 |
+| tracing | Tracer 契约：id 生成/清洗/ctx 往返 |
+| ratelimit | Limiter 契约：Noop/全局桶/每 IP 桶（注入时钟验证令牌数学、并发、GC） |
+| sdk | 重连重放、digest 去重、自动心跳重注册、加权轮询、热更新、token 透传、多地址 failover、TLS（https+wss） |
 
 ---
 
@@ -421,13 +425,57 @@ curl -s -X POST localhost:18848/v1/ns/instance -H 'Content-Type: application/jso
 
 ---
 
-## 11. 进阶（可选）
+## 11. M7：TLS、请求级 Trace 与限流（契约化，默认关闭）
+
+默认行为与 M6 完全一致（tls off、无限流；trace 恒开但只是多一个响应头）。以下用快速参数验证：
+
+```bash
+./bin/mini-nacos server --port 18848 --data-dir /tmp/m7test --tls dev --rate-limit 3 --log-level info &
+```
+
+### 11.1 TLS（契约：`internal/tlsconf.Source`，dev 自签 / 文件证书可替换）
+
+| 步骤 | 命令 | 预期 |
+|---|---|---|
+| ① 证书导出 | `ls /tmp/m7test/dev-cert.pem` | 存在；日志有 `tls enabled (dev self-signed; export for clients)` |
+| ② CLI 信任访问 | `./bin/mini-nacos status --server 127.0.0.1:18848 --tls --tls-ca /tmp/m7test/dev-cert.pem` | 正常输出（**证书校验强制**，无跳过校验开关） |
+| ③ 缺 CA 拒绝 | 上例去掉 `--tls-ca` | 报错 `--tls requires --tls-ca` |
+| ④ 明文失败 | `curl -s http://localhost:18848/healthz` | 400（"Client sent an HTTP request to an HTTPS server"） |
+| ⑤ 文件模式 | `--tls file --tls-cert c.pem --tls-key k.pem` | 等效；缺文件启动报错 |
+| ⑥ SDK | `WithTLSClient(&tls.Config{RootCAs: 加载 dev-cert.pem 的池})` | https 注册 + wss 推送可用 |
+| ⑦ wss | 浏览器/console 访问 `https://localhost:18848/`（自签告警接受后） | 控制台正常（含 /ws over TLS） |
+
+### 11.2 请求级 Trace（契约：`internal/tracing.Tracer`，默认 X-Trace-Id + 随机 hex）
+
+| 步骤 | 命令 | 预期 |
+|---|---|---|
+| ① 自动生成 | `curl -skI https://localhost:18848/healthz \| grep -i x-trace-id` | 32 位 hex |
+| ② 透传回显 | 上例加 `-H 'X-Trace-Id: my-trace-123'` | 回显 `my-trace-123` |
+| ③ 日志串联 | `grep -o '"trace_id":"[a-f0-9]*"' /tmp/m7test/*.log \| head -1` | 服务端每条 http 日志带 trace_id |
+| ④ 非法头重生成 | 头带 100 个字符 | 回显新的 32 位 hex（清洗规则：≤64、可打印） |
+
+### 11.3 每 IP 限流（契约：`internal/ratelimit.Limiter`，Noop/全局桶/每 IP 桶可替换）
+
+| 步骤 | 命令 | 预期 |
+|---|---|---|
+| ① 超限 429 | `for i in 1..6; curl -sk https://localhost:18848/v1/namespace/list` | 前 3 个 200，之后 429 + `Retry-After: 1` |
+| ② 豁免 | healthz 连发 8 个 | 全 200（`/raft/*`、`/healthz` 不限流——节点 RPC 不能被限流拖垮） |
+| ③ 关闭 | `--rate-limit 0`（默认） | 全放行，行为与 M6 一致 |
+| ④ burst | `--rate-limit 10 --rate-burst 50` | 突发 50 后进入匀速 10/s |
+
+```bash
+pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
+```
+
+---
+
+## 12. 进阶（可选）
 
 - **WAL 半写恢复**：kill -9 server 后向 `data/wal/*.log` 末尾追加半行 JSON 再启动 → 正常恢复且该行被截断（单测 `TestLogStore_TornTail` 覆盖；手动复现：`echo -n '{"index":99' >> data/wal/00000001.log`）。
 - **中部损坏拒启**：把日志第 2 行改坏（保留第 3 行完好）再启动 → 报 `middle corruption` 拒绝启动。
 - **快照与慢消费者**：触发条件分别是写入 1 万条与订阅者停读 256 帧，手动构造成本高，由 `TestRaft_Snapshot*` / `TestConn_SlowConsumer` 覆盖，此处不手测。
 
-## 12. 覆盖对照表
+## 13. 覆盖对照表
 
 | 功能 | 自动化 | 手动章节 |
 |---|---|---|
@@ -444,9 +492,10 @@ curl -s -X POST localhost:18848/v1/ns/instance -H 'Content-Type: application/jso
 | Web 控制台 | server 静态回退单测 + 前端 build | §9.4 |
 | 服务元数据/防雪崩/权重热调 | naming/server 单测 | §10.1–10.2 |
 | 持久实例/服务端探测 | naming prober 单测 + server 单测 | §10.3 |
-| 存储边界 | storage 单测 | §11 |
+| TLS/trace/限流 | tlsconf/tracing/ratelimit/server/sdk 单测 | §11 |
+| 存储边界 | storage 单测 | §12 |
 
-## 13. 常见问题
+## 14. 常见问题
 
 | 现象 | 处置 |
 |---|---|

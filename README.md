@@ -10,6 +10,7 @@ Go 实现的简易 Nacos：服务注册中心 + 配置中心。
 - [x] M4 配置历史/回滚 + SDK 鉴权与多地址 failover + `/metrics` 可观测 + ReadIndex 线性一致读
 - [x] M5 命名空间管理 + 订阅关系查询 + 配置导入导出 + 只读 Web 控制台（Vite+React+TS，embed 进单二进制）
 - [x] M6 服务级元数据（protectThreshold 防雪崩）+ 权重热调 + 持久实例/服务端 TCP·HTTP 探测
+- [x] M7 TLS / 请求级 Trace / 每 IP 限流——三者均为契约化可替换（tlsconf.Source、tracing.Tracer、ratelimit.Limiter）
 
 ## 快速开始
 
@@ -141,6 +142,21 @@ open http://localhost:8848/     # 概览 / 服务实例 / 配置与历史 / 订�
 ./bin/mini-nacos config import --server 127.0.0.1:8848 --namespace public --file dump.json  # 同 digest 跳过
 ```
 
+### TLS / Trace / 限流（M7，契约化可替换）
+
+```bash
+# TLS：dev 自签（证书导出到 {data-dir}/dev-cert.pem）或 file 模式；CLI 校验强制带 CA
+./bin/mini-nacos server --port 8848 --data-dir ./data --tls dev --rate-limit 100
+./bin/mini-nacos status --server 127.0.0.1:8848 --tls --tls-ca ./data/dev-cert.pem
+
+# SDK：WithTLSClient(&tls.Config{RootCAs: 池})——https 注册 + wss 推送
+```
+
+每个请求自动携带 `X-Trace-Id`（入站透传/出站生成，服务端日志串联）；
+限流按 remote IP 每秒计（`--rate-burst` 调突发），`/raft/*` 与 `/healthz` 豁免，
+超限 429。三者的实现均为接口契约（`tlsconf.Source` / `tracing.Tracer` /
+`ratelimit.Limiter`），默认零值安全：不开启时行为与之前完全一致。
+
 ## 可观测与一致性
 
 ```bash
@@ -169,4 +185,6 @@ curl -si 'localhost:8848/v1/ns/instance/list?serviceName=order-svc' | grep X-Min
 - [docs/design-m3.md](docs/design-m3.md) — M3 实现规格（Raft、鉴权、灰度）
 - [docs/design-m4.md](docs/design-m4.md) — M4 实现规格（历史/回滚、SDK 鉴权与多地址、metrics、ReadIndex）
 - [docs/design-m5.md](docs/design-m5.md) — M5 实现规格（命名空间、订阅查询、导入导出、控制台）
+- [docs/design-m6.md](docs/design-m6.md) — M6 实现规格（服务元数据/防雪崩/权重热调、持久实例探测）
+- [docs/design-m7.md](docs/design-m7.md) — M7 实现规格（TLS/Trace/限流契约）
 - [docs/TESTING.md](docs/TESTING.md) — 全量测试指南（按序执行）

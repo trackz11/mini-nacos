@@ -27,6 +27,8 @@ import (
 	"github.com/zelinw/mini-nacos/internal/metrics"
 	"github.com/zelinw/mini-nacos/internal/naming"
 	"github.com/zelinw/mini-nacos/internal/nssvc"
+	"github.com/zelinw/mini-nacos/internal/ratelimit"
+	"github.com/zelinw/mini-nacos/internal/tracing"
 )
 
 // maxBodySize 单请求体上限 64KB（§8）。
@@ -72,6 +74,8 @@ type Options struct {
 	ConsoleFS     fs.FS                        // 控制台静态资源；nil = 不挂 /（embed 自 frontend/dist）
 	Reader        consensus.LinearizableReader // nil = 业务读不做 ReadIndex（纯本地读）
 	Metrics       *metrics.Registry            // nil = 不挂 /metrics、不打点
+	Tracer        tracing.Tracer               // nil = 不注入 trace 头/上下文（M7 契约）
+	Limiter       ratelimit.Limiter            // nil = 不限流（M7 契约）
 	Logger        *slog.Logger
 }
 
@@ -142,7 +146,51 @@ func New(o Options) http.Handler {
 	h = authMiddleware(h, &o, logger)
 	h = WithMiddleware(h, logger)
 	h = requestMetrics(h, o.Metrics)
+	h = rateLimitMiddleware(h, o.Limiter)
+	h = traceMiddleware(h, o.Tracer)
 	return h
+}
+
+// ---------- 中间件：trace 与限流（M7 契约，design-m7 §2/§3） ----------
+
+// traceMiddleware 最外层：入站头带合法 id 则沿用，否则生成；回写响应头并注入
+// context（请求日志据此附 trace_id；转发中间件整包 Clone 头，跨节点自动透传）。
+func traceMiddleware(next http.Handler, tr tracing.Tracer) http.Handler {
+	if tr == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := tracing.Sanitize(r.Header.Get(tr.Header()))
+		if !ok {
+			id = tr.NewID()
+		}
+		w.Header().Set(tr.Header(), id)
+		next.ServeHTTP(w, r.WithContext(tracing.WithID(r.Context(), id)))
+	})
+}
+
+// rateLimitMiddleware 按 remote IP 限流；/raft/* 与 /healthz 豁免——节点间 RPC
+// 被限流会直接拖垮集群，探活必须恒可用。超限 429 + Retry-After。
+func rateLimitMiddleware(next http.Handler, l ratelimit.Limiter) http.Handler {
+	if l == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/raft/") || r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		key, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			key = r.RemoteAddr
+		}
+		if !l.Allow(key) {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ---------- 中间件：线性一致读（M4，design-m4 §4.2） ----------
@@ -1418,7 +1466,8 @@ func WithMiddleware(next http.Handler, logger *slog.Logger) http.Handler {
 				slog.String("path", r.URL.Path),
 				slog.Int("status", rec.status),
 				slog.Int64("dur_ms", time.Since(start).Milliseconds()),
-				slog.String("remote", r.RemoteAddr))
+				slog.String("remote", r.RemoteAddr),
+				slog.String("trace_id", tracing.FromContext(r.Context())))
 		}()
 		next.ServeHTTP(rec, r)
 	})

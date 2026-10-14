@@ -21,9 +21,12 @@ func NewRootCmd() *cobra.Command {
 		Version:      Version,
 		SilenceUsage: true,
 	}
-	// --server/--token 供 CLI 子命令族（config/service/user/status）使用
+	// --server/--token 供 CLI 子命令族（config/service/user/status）使用；
+	// --tls/--tls-ca 供启用 TLS 的服务端使用（M7，证书校验强制）
 	root.PersistentFlags().String("server", "127.0.0.1:8848", "server address used by CLI subcommands")
 	root.PersistentFlags().String("token", "", "JWT token for auth-enabled servers (or MININACOS_TOKEN)")
+	root.PersistentFlags().Bool("tls", false, "use https to reach the server (M7)")
+	root.PersistentFlags().String("tls-ca", "", "trusted CA PEM file, required with --tls (e.g. data/dev-cert.pem from --tls dev)")
 	root.AddCommand(newServerCmd(), newVersionCmd(), newConfigCmd(), newServiceCmd(), newUserCmd(),
 		newNamespaceCmd(), newStatusCmd())
 	return root

@@ -5,6 +5,7 @@ package mininacos
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"sync"
@@ -50,6 +51,7 @@ type options struct {
 	picker     PickerStrategy
 	token      string
 	backups    []string
+	tlsCfg     *tls.Config
 }
 
 // Option 定制 Client。
@@ -86,6 +88,13 @@ func WithBackupServers(addrs ...string) Option {
 	return func(o *options) { o.backups = append(o.backups, addrs...) }
 }
 
+// WithTLSClient 启用 TLS：HTTP 基址切 https、WS 拨号切 wss，并携带该 tls.Config。
+// 必须配置受信 CA（tls.Config{RootCAs: ...}）；服务端 --tls dev 的自签证书会写到
+// {DataDir}/dev-cert.pem，可加载入 RootCAs 使用。
+func WithTLSClient(cfg *tls.Config) Option {
+	return func(o *options) { o.tlsCfg = cfg }
+}
+
 // Client mini-nacos 客户端门面；持有一条 WS 会话与一个 HTTP 客户端。
 type Client struct {
 	opts   options
@@ -120,7 +129,13 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 	cfg.BackoffMin, cfg.BackoffMax = o.backoffMin, o.backoffMax
 	cfg.Servers = pick
 	cfg.Token = o.token
+	cfg.TLSClientConfig = o.tlsCfg
 	tp := transport.NewWS(cfg)
+
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	if o.tlsCfg != nil {
+		httpClient.Transport = &http.Transport{TLSClientConfig: o.tlsCfg.Clone()}
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	// 会话先于 Dial 构造，保证 OnReconnect 不会错过任何一次重连。
@@ -133,7 +148,7 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 	c := &Client{
 		opts:   o,
 		pick:   pick,
-		http:   &http.Client{Timeout: 5 * time.Second},
+		http:   httpClient,
 		tp:     tp,
 		sess:   sess,
 		cancel: cancel,
