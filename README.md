@@ -67,6 +67,12 @@ go run ./examples/subscriber --addr 127.0.0.1:8848 --data-id app.yaml --service 
 
 ### Go SDK
 
+完整交互面示例（注册自动心跳 + 订阅负载均衡 + 配置热更新 + 优雅下线）：
+
+```bash
+go run ./examples/demo --addr 127.0.0.1:8848          # 默认 30s，Ctrl-C 优雅退出
+```
+
 ```go
 client, _ := mininacos.NewClient("127.0.0.1:8848")
 defer client.Close()
