@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand"
+	"net/url"
 	"sync"
 	"time"
 
@@ -22,7 +23,9 @@ const (
 
 // WSConfig wsTransport 参数。
 type WSConfig struct {
-	Addr       string        // 服务地址 host:port，连接 ws://<Addr>/ws
+	Addr       string        // 服务地址 host:port，连接 ws://<Addr>/ws；Servers 非 nil 时忽略
+	Servers    *Servers      // 多服务端地址；nil = 单地址模式（只用 Addr）
+	Token      string        // 鉴权 token；非空时拨号 URL 追加 ?token=<url-encoded>
 	BackoffMin time.Duration // 重连退避下限
 	BackoffMax time.Duration // 重连退避上限
 	PingPeriod time.Duration // ping 周期；同时决定读空闲超时（3 倍）
@@ -44,7 +47,6 @@ func DefaultWSConfig(addr string) WSConfig {
 // 重连在 Transport 内部完成；重连成功后调用全部 OnReconnect 回调。
 type wsTransport struct {
 	cfg WSConfig
-	url string
 
 	recv chan Message // 跨重连持久的入站通道
 
@@ -66,13 +68,29 @@ type wsTransport struct {
 func NewWS(cfg WSConfig) Transport {
 	return &wsTransport{
 		cfg:  cfg,
-		url:  "ws://" + cfg.Addr + "/ws",
 		recv: make(chan Message, recvBuffer),
 		done: make(chan struct{}),
 	}
 }
 
+// dialURL 构造拨号地址：ws://<addr>/ws；多地址模式取 Servers 当前地址，
+// Token 非空时追加 ?token= 查询参数。
+func (t *wsTransport) dialURL() string {
+	addr := t.cfg.Addr
+	if t.cfg.Servers != nil {
+		addr = t.cfg.Servers.Current()
+	}
+	u := url.URL{Scheme: "ws", Host: addr, Path: "/ws"}
+	if t.cfg.Token != "" {
+		q := url.Values{}
+		q.Set("token", t.cfg.Token)
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
 // Dial 建立首条连接；失败立即返回错误，之后的断线由内部退避重连接管。
+// 多地址模式依次尝试全部地址（每次失败换下一个），全部失败返回最后一次错误。
 func (t *wsTransport) Dial(ctx context.Context) error {
 	t.mu.Lock()
 	switch {
@@ -85,7 +103,21 @@ func (t *wsTransport) Dial(ctx context.Context) error {
 	}
 	t.mu.Unlock()
 
-	conn, err := t.dialOnce(ctx)
+	attempts := 1
+	if t.cfg.Servers != nil {
+		attempts = t.cfg.Servers.Len()
+	}
+	var conn *websocket.Conn
+	var err error
+	for i := 0; i < attempts; i++ {
+		conn, err = t.dialOnce(ctx)
+		if err == nil {
+			break
+		}
+		if t.cfg.Servers != nil {
+			t.cfg.Servers.Rotate() // 本次失败，下次尝试切到下一个地址
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -114,6 +146,10 @@ func (t *wsTransport) supervise(dead chan struct{}) {
 			}
 			conn, err := t.dialOnce(context.Background())
 			if err != nil {
+				// 多地址：换一个地址再退避重试；连接成功则粘住当前地址不轮换。
+				if t.cfg.Servers != nil && t.cfg.Servers.Len() > 1 {
+					t.cfg.Servers.Rotate()
+				}
 				backoff = t.nextBackoff(backoff)
 				continue
 			}
@@ -130,7 +166,7 @@ func (t *wsTransport) supervise(dead chan struct{}) {
 // dialOnce 单次拨号。
 func (t *wsTransport) dialOnce(ctx context.Context) (*websocket.Conn, error) {
 	d := &websocket.Dialer{HandshakeTimeout: dialTimeout}
-	conn, _, err := d.DialContext(ctx, t.url, nil)
+	conn, _, err := d.DialContext(ctx, t.dialURL(), nil)
 	if err != nil {
 		return nil, err
 	}

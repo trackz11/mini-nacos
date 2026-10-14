@@ -7,6 +7,7 @@ Go 实现的简易 Nacos：服务注册中心 + 配置中心。
 - [x] M0/M1 工程骨架 + 服务注册发现（单机模式，WAL 持久化，TTL 心跳摘除）
 - [x] M2 配置中心 + WebSocket 推送 + Go SDK（热更新、订阅、客户端负载均衡、断线重连重放）
 - [x] M3 Raft 集群 + 快照持久化 + 权限认证 + 灰度发布
+- [x] M4 配置历史/回滚 + SDK 鉴权与多地址 failover + `/metrics` 可观测 + ReadIndex 线性一致读
 
 ## 快速开始
 
@@ -55,6 +56,8 @@ curl -X DELETE localhost:8848/v1/ns/instance -H 'Content-Type: application/json'
 ./bin/mini-nacos config publish --server 127.0.0.1:8848 --data-id app.yaml --content 'replicas: 1'
 ./bin/mini-nacos config get     --server 127.0.0.1:8848 --data-id app.yaml
 ./bin/mini-nacos config list    --server 127.0.0.1:8848
+./bin/mini-nacos config history --server 127.0.0.1:8848 --data-id app.yaml   # 变更历史（新→旧）
+./bin/mini-nacos config rollback --server 127.0.0.1:8848 --data-id app.yaml --version 3
 ./bin/mini-nacos config delete  --server 127.0.0.1:8848 --data-id app.yaml
 ```
 
@@ -74,7 +77,10 @@ go run ./examples/demo --addr 127.0.0.1:8848          # 默认 30s，Ctrl-C 优�
 ```
 
 ```go
-client, _ := mininacos.NewClient("127.0.0.1:8848")
+client, _ := mininacos.NewClient("127.0.0.1:8848",
+    mininacos.WithToken(jwt),                        // --auth 开启时：HTTP Bearer + WS ?token=
+    mininacos.WithBackupServers("127.0.0.1:8850"),   // 多地址：网络错误/503 自动切换
+)
 defer client.Close()
 
 // 注册 + 自动心跳保活（Beat 404 自动重注册）；订阅 + 客户端负载均衡
@@ -97,16 +103,31 @@ make accept-m2   # M2 验收：配置热更新推送→服务推送→重启自�
 make accept-m3   # M3 验收：三节点选举→Follower 转发→kill Leader 重选→追平→灰度
 ```
 
+## 可观测与一致性
+
+```bash
+curl -s localhost:8848/metrics | head    # Prometheus 文本格式（零依赖实现）：
+                                         # http_requests_total / ws_* / raft_* / naming_instances / config_total
+
+curl -si 'localhost:8848/v1/ns/instance/list?serviceName=order-svc' | grep X-Mini-Nacos-Read
+# 单机与集群 Leader：linearizable（ReadIndex 确认后读）；Follower：local（本地最终一致读）
+```
+
 ## 设计要点（一句话版）
 
 - 写操作一律 Command → 一致性层 → WAL → 状态机应用；心跳纯内存续约，不进 WAL
 - naming 与 configsvc 两个状态机由 `consensus.Router` 按命令类型共享一条 WAL
 - 同内容（同 digest）重复发布是 no-op，不触发推送；配置变更事件只带 digest，推送时取内容
+- 配置历史内建于状态机（随日志复制、随快照持久化），回滚 = 一次普通发布旧内容
 - SDK 分层：会话层（订阅簿记/digest 去重/重连重放）只依赖 Transport 接口，M2 为 WebSocket 实现，二期可换 gRPC
 - 慢消费者策略：每连接 outbound 缓冲 256，写满即断开，客户端重连 + digest 重放补齐
+- Leader 业务读走 ReadIndex（心跳确认领导权 + 等应用追平），Follower 读诚实标注 local
 
 ## 文档
 
 - [docs/PRD.md](docs/PRD.md) — 产品需求（第一期范围、里程碑与验收）
 - [docs/design-m1.md](docs/design-m1.md) — M0/M1 实现规格
 - [docs/design-m2.md](docs/design-m2.md) — M2 实现规格（帧协议、SDK 分层、存储可替换性）
+- [docs/design-m3.md](docs/design-m3.md) — M3 实现规格（Raft、鉴权、灰度）
+- [docs/design-m4.md](docs/design-m4.md) — M4 实现规格（历史/回滚、SDK 鉴权与多地址、metrics、ReadIndex）
+- [docs/TESTING.md](docs/TESTING.md) — 全量测试指南（按序执行）

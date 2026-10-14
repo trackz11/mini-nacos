@@ -66,5 +66,16 @@ func (s *Standalone) Propose(ctx context.Context, cmd consensus.Command) error {
 // LeaderAddr 单机恒返回 nodeID。
 func (s *Standalone) LeaderAddr() string { return s.nodeID }
 
+// ReadIndex 实现 consensus.LinearizableReader：单机 Propose 同步完成追加与 Apply，
+// LastIndex 即已应用点位，读本地状态天然线性一致（design-m4 §4.2）。
+func (s *Standalone) ReadIndex(_ context.Context) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.store.LastIndex(), nil
+}
+
+// WaitApplied 单机无需等待：ReadIndex 返回时状态机已包含该点位。
+func (s *Standalone) WaitApplied(_ context.Context, _ uint64) error { return nil }
+
 // Close 关闭存储（内部强制刷盘，含 interval 模式未落盘数据）。
 func (s *Standalone) Close() error { return s.store.Close() }

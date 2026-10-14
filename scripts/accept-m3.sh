@@ -35,7 +35,9 @@ wait_up() { # wait_up <port>
 
 leader_port() { # 输出唯一 leader 的端口；无 leader 返回 1
   for p in $P1 $P2 $P3; do
-    st="$(curl -s "http://127.0.0.1:$p/v1/operator/status")"
+    # curl 失败（节点已死）必须容忍：set -e 下赋值语句继承 curl 非零状态会
+    # 直接中止本函数，导致死节点之后的存活节点永远不会被轮询到
+    st="$(curl -s --max-time 2 "http://127.0.0.1:$p/v1/operator/status" || true)"
     if echo "$st" | grep -q '"state":"leader"'; then
       echo "$p"; return 0
     fi
@@ -53,8 +55,25 @@ wait_leader() {
   return 1
 }
 
+wait_all_know_leader() { # 全体节点从心跳学到 leaderId（Follower 转发依赖本地 leaderId，防 503 竞态）
+  i=0
+  while [ $i -lt 60 ]; do
+    ok=1
+    for p in $P1 $P2 $P3; do
+      curl -sf "http://127.0.0.1:$p/v1/operator/status" | grep -q '"leaderId":"n[0-9]"' || ok=0
+    done
+    [ "$ok" = 1 ] && return 0
+    sleep 0.25; i=$((i+1))
+  done
+  echo "FAIL: followers did not learn leader in 15s" >&2
+  return 1
+}
+
 echo "== 1. 三节点启动 → 唯一 Leader"
-# 预清端口：上一次运行残留的监听进程会让新节点绑定失败、观测到旧集群
+# 预清端口与孤儿：上一次运行残留的监听进程会让新节点绑定失败、观测到旧集群；
+# go run 的 subscriber 子进程不受 cleanup 管控，一并预清
+pkill -f "mini-nacos server" 2>/dev/null || true
+pkill -f "exe/subscriber" 2>/dev/null || true
 for p in $P1 $P2 $P3; do
   kill "$(lsof -ti tcp:$p -sTCP:LISTEN 2>/dev/null)" 2>/dev/null || true
 done
@@ -63,6 +82,7 @@ start_node n1 $P1; start_node n2 $P2; start_node n3 $P3
 wait_up $P1; wait_up $P2; wait_up $P3
 LP="$(wait_leader)"
 echo "leader on :$LP"
+wait_all_know_leader
 
 echo "== 2. 向 Follower 写（转发）：注册 + 发布配置"
 FP=$P1; [ "$FP" = "$LP" ] && FP=$P2
@@ -95,7 +115,9 @@ curl -sf "http://127.0.0.1:$LP/v1/cs/config?dataId=app.yaml" | grep -q 'v1' || {
 
 echo "== 4. 灰度：beta 白名单（本机）→ subscriber 收 beta → 转正全员一致"
 LP2="$(wait_leader)"
-go run ./examples/subscriber --addr "127.0.0.1:$P2" --data-id app.yaml --service order-svc >"$ROOT/sub.log" 2>&1 &
+# 先编译再直接运行二进制：go run 的子进程不受 kill 管控，会孤儿化并持续重连
+go build -o "$ROOT/subscriber" ./examples/subscriber
+"$ROOT/subscriber" --addr "127.0.0.1:$P2" --data-id app.yaml --service order-svc >"$ROOT/sub.log" 2>&1 &
 SUB_PID=$!
 PIDS="$PIDS $SUB_PID"
 i=0; while [ $i -lt 100 ]; do grep -q "CONFIG app.yaml" "$ROOT/sub.log" 2>/dev/null && break; sleep 0.1; i=$((i+1)); done

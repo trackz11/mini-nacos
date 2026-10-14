@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/zelinw/mini-nacos/internal/configsvc"
+	"github.com/zelinw/mini-nacos/internal/metrics"
 	"github.com/zelinw/mini-nacos/internal/naming"
 )
 
@@ -132,6 +133,11 @@ func New(configs *configsvc.Service, namingSvc *naming.Service, logger *slog.Log
 	return g
 }
 
+// setConnGauge 以连接表长度刷新 ws 连接数 gauge（须持 g.mu 调用）。
+func (g *Gateway) setConnGaugeLocked() {
+	metrics.Default.Set("mini_nacos_ws_connections", float64(len(g.conns)), nil)
+}
+
 // Handler 返回 /ws 端点的 http.Handler。
 func (g *Gateway) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +158,7 @@ func (g *Gateway) Handler() http.Handler {
 			svcKeys:  map[string]struct{}{},
 		}
 		g.conns[c.id] = c
+		g.setConnGaugeLocked()
 		g.mu.Unlock()
 
 		wsConn, err := g.upgrader.Upgrade(w, r, nil)
@@ -319,6 +326,7 @@ func (g *Gateway) removeConn(c *conn) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.conns, c.id)
+	g.setConnGaugeLocked()
 	for ks := range c.cfgKeys {
 		deleteSub(g.cfgSubs, ks, c)
 	}
@@ -401,6 +409,7 @@ func (c *conn) readPump() {
 			c.sendErr(0, 400, "invalid frame: "+err.Error())
 			continue
 		}
+		metrics.Default.Add("mini_nacos_ws_frames_total", 1, map[string]string{"dir": "in"})
 		c.g.handleFrame(c, m)
 	}
 }
@@ -425,6 +434,7 @@ func (c *conn) writePump() {
 				c.shutdown()
 				return
 			}
+			metrics.Default.Add("mini_nacos_ws_frames_total", 1, map[string]string{"dir": "out"})
 		}
 	}
 }
@@ -440,6 +450,7 @@ func (c *conn) send(m Message) {
 	case c.out <- m:
 	default:
 		c.g.log.Warn("slow consumer, dropping connection", slog.String("conn", c.id))
+		metrics.Default.Add("mini_nacos_ws_slow_consumer_drops_total", 1, nil)
 		c.shutdown()
 	}
 }

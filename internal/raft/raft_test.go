@@ -403,6 +403,38 @@ func TestRaft_InstallSnapshot(t *testing.T) {
 	})
 }
 
+func TestRaft_ReadIndex(t *testing.T) {
+	c := newCluster(t, 3, nil)
+	leader := c.waitLeader(t, nil, 5*time.Second)
+	require.NoError(t, leader.Propose(context.Background(), testCmd(t, 1)))
+
+	// Leader：ReadIndex 返回确认点位（noop + 已提交命令 ≥ 2），WaitApplied 满足
+	idx, err := leader.ReadIndex(context.Background())
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, idx, uint64(2))
+	require.NoError(t, leader.WaitApplied(context.Background(), idx))
+
+	// Follower：拒绝线性一致读（读路径据此退化为本地读）
+	var follower *Node
+	for _, n := range c.nodes {
+		if n.NodeID() != leader.NodeID() {
+			follower = n
+			break
+		}
+	}
+	_, err = follower.ReadIndex(context.Background())
+	require.ErrorIs(t, err, ErrNoLeader)
+
+	// 领导权失效：旧 Leader 被隔离（收发皆断），其余节点选出新 Leader。
+	// 无论旧 Leader 是否已自我降级，多数派确认都拿不到 → 必须拒绝。
+	oldID := leader.NodeID()
+	c.tp.block(oldID)
+	newLeader := c.waitLeader(t, map[string]bool{oldID: true}, 5*time.Second)
+	require.NotEqual(t, oldID, newLeader.NodeID())
+	_, err = leader.ReadIndex(context.Background())
+	require.ErrorIs(t, err, ErrNoLeader)
+}
+
 // ---------- 装配辅助 ----------
 
 func peerMap(n int) map[string]string {

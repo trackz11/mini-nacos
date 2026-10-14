@@ -48,6 +48,8 @@ type options struct {
 	backoffMin time.Duration
 	backoffMax time.Duration
 	picker     PickerStrategy
+	token      string
+	backups    []string
 }
 
 // Option 定制 Client。
@@ -73,10 +75,21 @@ func WithPickerStrategy(s PickerStrategy) Option {
 	return func(o *options) { o.picker = s }
 }
 
+// WithToken 设置鉴权 token：HTTP 请求加 Authorization: Bearer <token>，
+// WS 拨号 URL 追加 ?token=<token>。
+func WithToken(token string) Option {
+	return func(o *options) { o.token = token }
+}
+
+// WithBackupServers 设置备份服务地址（自动过滤空串）；当前地址请求失败时轮换重试。
+func WithBackupServers(addrs ...string) Option {
+	return func(o *options) { o.backups = append(o.backups, addrs...) }
+}
+
 // Client mini-nacos 客户端门面；持有一条 WS 会话与一个 HTTP 客户端。
 type Client struct {
 	opts   options
-	base   string
+	pick   *transport.Servers
 	http   *http.Client
 	tp     transport.Transport
 	sess   *session.Session
@@ -102,8 +115,11 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 		opt(&o)
 	}
 
+	pick := transport.NewServers(addr, o.backups...)
 	cfg := transport.DefaultWSConfig(addr)
 	cfg.BackoffMin, cfg.BackoffMax = o.backoffMin, o.backoffMax
+	cfg.Servers = pick
+	cfg.Token = o.token
 	tp := transport.NewWS(cfg)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -116,7 +132,7 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 
 	c := &Client{
 		opts:   o,
-		base:   "http://" + addr,
+		pick:   pick,
 		http:   &http.Client{Timeout: 5 * time.Second},
 		tp:     tp,
 		sess:   sess,

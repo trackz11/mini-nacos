@@ -281,6 +281,105 @@ func (n *Node) Status() Status {
 // StatusSnapshot 实现 server.ClusterInfo（/v1/operator/status 直接序列化）。
 func (n *Node) StatusSnapshot() any { return n.Status() }
 
+// AppliedIndex 状态机已应用点位（metrics 采集用）。
+func (n *Node) AppliedIndex() uint64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.lastApplied
+}
+
+// readIndexRPCTimeout 单轮心跳确认的 RPC 上限；超时按确认失败处理（退化为本地读）。
+const readIndexRPCTimeout = time.Second
+
+// ReadIndex 线性一致读（M4，design-m4 §4）：Leader 记录当前 commitIndex，向全部
+// peer 发一轮空 AppendEntries 确认本任期领导权仍然有效，返回确认时刻的点位；
+// 调用方等到 applied ≥ 该值后再读本地状态即得线性一致视图。
+// 确认标准是多数派响应的 Term 与本任期一致——接受任期即认可领导权，日志落后
+// 导致的 Success=false 不影响正确性（这正是 ReadIndex 与日志复制解耦之处）。
+// 非 Leader / 多数派未确认 / 节点已关闭 → ErrNoLeader，由调用方退化为本地读。
+func (n *Node) ReadIndex(ctx context.Context) (uint64, error) {
+	n.mu.Lock()
+	if n.stopped {
+		n.mu.Unlock()
+		return 0, errors.New("raft: node closed")
+	}
+	if n.state != Leader {
+		n.mu.Unlock()
+		return 0, ErrNoLeader
+	}
+	req := &AppendRequest{
+		Term: n.currentTerm, LeaderID: n.cfg.NodeID,
+		PrevLogIndex: n.store.LastIndex(), PrevLogTerm: n.store.LastTerm(),
+		LeaderCommit: n.commitIndex,
+	}
+	idx := n.commitIndex
+	majority := len(n.cfg.Peers)/2 + 1
+	peers := make([]string, 0, len(n.cfg.Peers))
+	for id, addr := range n.cfg.Peers {
+		if id != n.cfg.NodeID {
+			peers = append(peers, addr)
+		}
+	}
+	n.mu.Unlock()
+
+	cctx, cancel := context.WithTimeout(ctx, readIndexRPCTimeout)
+	defer cancel()
+
+	acks := 1 // 自己
+	var ackMu sync.Mutex
+	var wg sync.WaitGroup
+	for _, addr := range peers {
+		wg.Add(1)
+		go func(a string) {
+			defer wg.Done()
+			resp, err := n.tp.AppendEntries(cctx, a, req)
+			if err != nil {
+				return // 单个 peer 失败不致命：多数派确认即可
+			}
+			if resp.Term > req.Term {
+				n.mu.Lock()
+				n.stepDownLocked(resp.Term) // 出现更高任期：领导权失效
+				n.mu.Unlock()
+				return
+			}
+			if resp.Term == req.Term {
+				ackMu.Lock()
+				acks++
+				ackMu.Unlock()
+			}
+		}(addr)
+	}
+	wg.Wait()
+	if acks < majority {
+		return 0, ErrNoLeader
+	}
+	return idx, nil
+}
+
+// WaitApplied 阻塞直到 lastApplied ≥ index（复用 commitCh 广播）。
+func (n *Node) WaitApplied(ctx context.Context, index uint64) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for {
+		if n.stopped {
+			return errors.New("raft: node closed")
+		}
+		if n.lastApplied >= index {
+			return nil
+		}
+		ch := n.commitCh
+		n.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-n.stopCh:
+			return errors.New("raft: node closed")
+		}
+		n.mu.Lock()
+	}
+}
+
 // OnLeaderChange 注册领导权变更回调（异步执行；bootstrap 挂巡检启停与 lease 接管）。
 func (n *Node) OnLeaderChange(fn func(leader bool)) {
 	n.mu.Lock()

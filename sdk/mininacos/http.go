@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 )
 
 // ErrNotFound 服务端返回 404（实例或配置不存在）。
@@ -28,22 +29,46 @@ func (e *statusError) Error() string {
 // respBodyLimit 响应体读取上限，防异常服务端撑爆内存。
 const respBodyLimit = 1 << 20
 
-// do 统一 HTTP 请求：编码请求体、检查状态码（404 → ErrNotFound）、解码响应。
+// do 统一 HTTP 请求：编码请求体、按地址轮换容错重试、检查状态码（404 → ErrNotFound）、解码响应。
+// 仅网络层错误或 503（no leader）换下一地址重试；404 等业务错误绝不重试。
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
-	var rd io.Reader
+	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		rd = bytes.NewReader(b)
+		payload = b
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+
+	attempts := 1
+	if c.pick.Len() > 1 {
+		attempts = 2
+	}
+	for i := 0; ; i++ {
+		err := c.doOnce(ctx, method, path, payload, out)
+		if err == nil || i+1 >= attempts || !failoverable(err) {
+			return err
+		}
+		c.pick.Rotate() // 换下一个地址重试
+	}
+}
+
+// doOnce 向当前地址发一次请求。
+func (c *Client) doOnce(ctx context.Context, method, path string, payload []byte, out any) error {
+	var rd io.Reader
+	if payload != nil {
+		rd = bytes.NewReader(payload) // body 不可重复读，每次尝试重建 reader
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+c.pick.Current()+path, rd)
 	if err != nil {
 		return err
 	}
-	if body != nil {
+	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.opts.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.opts.token)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -66,6 +91,16 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		}
 	}
 	return nil
+}
+
+// failoverable 该错误值得换下一地址重试：网络层错误（*url.Error）或 503（no leader）。
+func failoverable(err error) bool {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return true
+	}
+	var se *statusError
+	return errors.As(err, &se) && se.status == http.StatusServiceUnavailable
 }
 
 func (c *Client) postJSON(ctx context.Context, path string, body any) error {

@@ -57,7 +57,8 @@ type PublishPayload struct {
 }
 
 type DeletePayload struct {
-	Key Key `json:"key"`
+	Key       Key       `json:"key"`
+	DeletedAt time.Time `json:"deletedAt"` // Propose 侧生成，Apply 不读时钟（§10）
 }
 
 // M3 灰度命令 payload（design-m3 §7）。
@@ -74,6 +75,22 @@ type BetaKeyPayload struct {
 	UpdatedAt time.Time `json:"updatedAt"` // Propose 侧生成，Apply 不读时钟（§10）
 }
 
+// ---------- 变更历史与回滚 ----------
+
+// maxHistoryPerKey 每个 Key 保留的历史条数上限，超出裁掉最旧。
+const maxHistoryPerKey = 50
+
+// HistoryEntry 一条配置变更历史；Version 由状态机在 Apply 内分配（全局单调递增，
+// 重放确定：Apply 不读时钟，UpdatedAt 取自 payload）。
+type HistoryEntry struct {
+	Version   uint64    `json:"version"`
+	Type      string    `json:"type"` // "publish" | "delete"
+	Content   string    `json:"content"`
+	Digest    string    `json:"digest"`
+	Format    string    `json:"format"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // ConfigChangedEvent 只带 digest 不带内容，网关推送时再取全量（§5.2）。
 type ConfigChangedEvent struct {
 	Namespace string
@@ -83,23 +100,28 @@ type ConfigChangedEvent struct {
 }
 
 var (
-	ErrConfigNotFound = errors.New("config not found")
-	ErrNoGray         = errors.New("no gray release for config")
+	ErrConfigNotFound        = errors.New("config not found")
+	ErrNoGray                = errors.New("no gray release for config")
+	ErrHistoryNotFound       = errors.New("history entry not found")
+	ErrInvalidRollbackTarget = errors.New("invalid rollback target")
 )
 
 // Service 配置中心门面：实现 consensus.StateMachine 与重放抑制钩子。
 type Service struct {
-	cons      consensus.Consensus
-	mu        sync.RWMutex
-	configs   map[string]*Config // key = Key.String()
-	replaying atomic.Bool
-	notifier  *notify.Notifier[ConfigChangedEvent]
-	log       *slog.Logger
+	cons        consensus.Consensus
+	mu          sync.RWMutex
+	configs     map[string]*Config        // key = Key.String()
+	history     map[string][]HistoryEntry // key = Key.String()，切片按 Version 升序
+	histVersion uint64                    // 全局历史版本号，仅在 Apply 路径内递增（不读墙钟）
+	replaying   atomic.Bool
+	notifier    *notify.Notifier[ConfigChangedEvent]
+	log         *slog.Logger
 }
 
 func New(logger *slog.Logger) *Service {
 	return &Service{
 		configs:  map[string]*Config{},
+		history:  map[string][]HistoryEntry{},
 		notifier: notify.New[ConfigChangedEvent](logger),
 		log:      logger,
 	}
@@ -151,7 +173,7 @@ func (s *Service) Delete(ctx context.Context, key Key) error {
 	if _, err := s.Get(key.Namespace, key.Group, key.DataID); err != nil {
 		return err
 	}
-	cmd, err := consensus.NewCommand(consensus.CmdDeleteConfig, DeletePayload{Key: key})
+	cmd, err := consensus.NewCommand(consensus.CmdDeleteConfig, DeletePayload{Key: key, DeletedAt: time.Now()})
 	if err != nil {
 		return err
 	}
@@ -200,6 +222,55 @@ func (s *Service) List(ns string, offset, limit int) ([]Key, int) {
 // Subscribe 订阅配置变更事件（WS 网关）。
 func (s *Service) Subscribe(fn func(ConfigChangedEvent)) {
 	s.notifier.Subscribe(fn)
+}
+
+// History 返回配置变更历史拷贝，按新→旧排序；配置不存在且无历史时返回 ErrConfigNotFound。
+func (s *Service) History(ns, group, dataID string) ([]HistoryEntry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	keyStr := Key{ns, group, dataID}.String()
+	_, ok := s.configs[keyStr]
+	entries, hasHist := s.history[keyStr]
+	if !ok && !hasHist {
+		return nil, ErrConfigNotFound
+	}
+	out := make([]HistoryEntry, 0, len(entries))
+	for i := len(entries) - 1; i >= 0; i-- { // 存储升序，返回倒序
+		out = append(out, entries[i])
+	}
+	return out, nil
+}
+
+// Rollback 回滚到指定历史版本：即以旧内容做一次普通发布，目标与当前内容一致时
+// 由 Apply 的 digest 幂等保证为成功 no-op；delete 条目不可作为回滚目标。
+func (s *Service) Rollback(ctx context.Context, key Key, version uint64) error {
+	s.mu.RLock()
+	var e HistoryEntry
+	found := false
+	for _, h := range s.history[key.String()] { // 查找在锁内完成，Publish 在锁外
+		if h.Version == version {
+			e, found = h, true
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if !found {
+		return ErrHistoryNotFound
+	}
+	if e.Type != "publish" {
+		return ErrInvalidRollbackTarget
+	}
+	return s.Publish(ctx, PublishInput{
+		Namespace: key.Namespace, Group: key.Group, DataID: key.DataID,
+		Content: e.Content, Format: e.Format,
+	})
+}
+
+// Count 返回当前配置总数。
+func (s *Service) Count() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.configs)
 }
 
 // ---------- 灰度发布门面（M3，design-m3 §7） ----------
@@ -297,7 +368,7 @@ func (s *Service) Apply(cmd consensus.Command) error {
 		if err := consensus.DecodePayload(cmd, &p); err != nil {
 			return err
 		}
-		s.applyDelete(p.Key)
+		s.applyDelete(p)
 		return nil
 	case consensus.CmdPublishBeta:
 		var p PublishBetaPayload
@@ -325,7 +396,8 @@ func (s *Service) Apply(cmd consensus.Command) error {
 	}
 }
 
-// applyPublish：不存在→插入；存在且 digest 相同→no-op（防抖关键）；否则覆盖。仅真实变化发事件。
+// applyPublish：不存在→插入；存在且 digest 相同→no-op（防抖关键）；否则覆盖。
+// 仅真实变化记历史、发事件。
 func (s *Service) applyPublish(cfg Config) {
 	key := Key{cfg.Namespace, cfg.Group, cfg.DataID}.String()
 	changed := false
@@ -335,6 +407,11 @@ func (s *Service) applyPublish(cfg Config) {
 		c := cfg
 		s.configs[key] = &c
 		changed = true
+		s.histVersion++
+		s.appendHistoryLocked(key, HistoryEntry{
+			Version: s.histVersion, Type: "publish",
+			Content: cfg.Content, Digest: cfg.Digest, Format: cfg.Format, UpdatedAt: cfg.UpdatedAt,
+		})
 	}
 	s.mu.Unlock()
 	if changed && !s.replaying.Load() {
@@ -344,18 +421,32 @@ func (s *Service) applyPublish(cfg Config) {
 	}
 }
 
-func (s *Service) applyDelete(key Key) {
+// applyDelete：真实删除才记历史；重放/重复删除为 no-op。
+func (s *Service) applyDelete(p DeletePayload) {
+	key := p.Key
 	deleted := false
 	s.mu.Lock()
 	if _, ok := s.configs[key.String()]; ok {
 		delete(s.configs, key.String())
 		deleted = true
+		s.histVersion++
+		s.appendHistoryLocked(key.String(), HistoryEntry{
+			Version: s.histVersion, Type: "delete", UpdatedAt: p.DeletedAt,
+		})
 	}
 	s.mu.Unlock()
 	if deleted && !s.replaying.Load() {
 		s.notifier.Publish(ConfigChangedEvent{
 			Namespace: key.Namespace, Group: key.Group, DataID: key.DataID, Digest: "",
 		})
+	}
+}
+
+// appendHistoryLocked 追加一条历史，超过上限时从头部裁掉最旧（持有 s.mu 写锁时调用）。
+func (s *Service) appendHistoryLocked(keyStr string, e HistoryEntry) {
+	s.history[keyStr] = append(s.history[keyStr], e)
+	if len(s.history[keyStr]) > maxHistoryPerKey {
+		s.history[keyStr] = s.history[keyStr][1:]
 	}
 }
 
@@ -444,34 +535,65 @@ func equalIPs(a, b []string) bool {
 
 // ---------- 快照（M3 聚合快照的配置分片） ----------
 
-// SnapshotData 快照导出：全部配置（含灰度），按 Key 排序保证字节稳定。
+// historyKeyEntries 单个 Key 的历史分片（快照内按 Key 排序保证字节稳定）。
+type historyKeyEntries struct {
+	Key     string         `json:"key"`
+	Entries []HistoryEntry `json:"entries"`
+}
+
+// snapshotV2 快照 v2：配置 + 历史 + 全局历史版本号（v1 纯 []Config 数组仍可恢复）。
+type snapshotV2 struct {
+	Configs []Config            `json:"configs"`
+	History []historyKeyEntries `json:"history"`
+	Version uint64              `json:"version"`
+}
+
+// SnapshotData 快照导出：全部配置（含灰度）+ 变更历史，按 Key 排序保证字节稳定。
 func (s *Service) SnapshotData() ([]byte, error) {
 	s.mu.RLock()
 	out := make([]Config, 0, len(s.configs))
 	for _, c := range s.configs {
 		out = append(out, *c)
 	}
+	hist := make([]historyKeyEntries, 0, len(s.history))
+	for k, entries := range s.history {
+		hist = append(hist, historyKeyEntries{Key: k, Entries: append([]HistoryEntry(nil), entries...)})
+	}
+	version := s.histVersion
 	s.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {
 		return (Key{out[i].Namespace, out[i].Group, out[i].DataID}).String() <
 			(Key{out[j].Namespace, out[j].Group, out[j].DataID}).String()
 	})
-	return json.Marshal(out)
+	sort.Slice(hist, func(i, j int) bool { return hist[i].Key < hist[j].Key })
+	return json.Marshal(snapshotV2{Configs: out, History: hist, Version: version})
 }
 
-// RestoreData 快照恢复：清空后重建（不发事件）。
+// RestoreData 快照恢复：清空后重建（不发事件）。兼容 v1 旧格式——
+// 首字节为 '[' 的纯 []Config 数组（无历史，histVersion 归零），否则按 v2 完整恢复。
 func (s *Service) RestoreData(data []byte) error {
-	var cfgs []Config
-	if err := json.Unmarshal(data, &cfgs); err != nil {
+	var snap snapshotV2
+	if len(data) > 0 && data[0] == '[' {
+		if err := json.Unmarshal(data, &snap.Configs); err != nil {
+			return err
+		}
+	} else if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.configs = map[string]*Config{}
-	for i := range cfgs {
-		c := cfgs[i]
+	s.history = map[string][]HistoryEntry{}
+	s.histVersion = snap.Version // v1 旧格式无历史：Version 为零值，历史从零重建
+	for i := range snap.Configs {
+		c := snap.Configs[i]
 		s.configs[(Key{c.Namespace, c.Group, c.DataID}).String()] = &c
 	}
-	s.mu.Unlock()
+	for _, h := range snap.History {
+		if len(h.Entries) > 0 {
+			s.history[h.Key] = append([]HistoryEntry(nil), h.Entries...)
+		}
+	}
 	return nil
 }
 

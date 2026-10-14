@@ -5,6 +5,7 @@
 | 版本 | 时间 | 修改人 | 修改简介 |
 |---|---|---|---|
 | v1.0 | 2026-10-14 | zelin | 初版：自动化测试 → 验收脚本 → 手动功能/SDK/集群/认证/灰度，按序执行 |
+| v1.1 | 2026-10-14 | zelin | M4 增量：配置历史/回滚（§3.3）、SDK 鉴权与多地址（§4/§6）、/metrics 与线性一致读（§8） |
 
 ---
 
@@ -32,18 +33,19 @@ pkill -f "mini-nacos server" ; sleep 1
 make test
 ```
 
-**预期**：`ok` 开头共 **14 行**（internal 11 个包 + sdk 3 个包），无 FAIL。关键覆盖点：
+**预期**：`ok` 开头共 **15 行**（internal 12 个包 + sdk 3 个包），无 FAIL。关键覆盖点：
 
 | 包 | 验证内容 |
 |---|---|
 | storage | WAL 半行截断恢复、中部损坏拒启、分段、快照点提升、meta 持久化 |
-| raft | 选举、复制提交、Follower 重定向、kill Leader 重选、日志冲突回退、快照恢复、落后节点 InstallSnapshot 追平 |
+| raft | 选举、复制提交、Follower 重定向、kill Leader 重选、日志冲突回退、快照恢复、落后节点 InstallSnapshot 追平、ReadIndex 确认与拒绝 |
 | naming | Apply 幂等矩阵、TTL 时序、Beat 复活、事件排序与重放抑制、接管宽限 |
-| configsvc | 发布/同内容 no-op/删除幂等、灰度三命令、快照导出恢复 |
+| configsvc | 发布/同内容 no-op/删除幂等、灰度三命令、快照导出恢复、历史记录与回滚、快照 v2 往返 |
 | authsvc | 登录/JWT 过期与篡改、权限矩阵、bootstrap token 一次性、恢复 |
-| server | 校验表、认证 401/403、Follower 转发与 503 |
+| server | 校验表、认证 401/403、Follower 转发与 503、/metrics 输出、线性一致读头标注 |
 | ws | 订阅差异推送、服务推送、慢消费者断开、灰度白名单推送 |
-| sdk | 重连重放、digest 去重、自动心跳重注册、加权轮询、热更新 |
+| metrics | 文本格式渲染、计数累加、label 转义与排序 |
+| sdk | 重连重放、digest 去重、自动心跳重注册、加权轮询、热更新、token 透传、多地址 failover |
 
 ---
 
@@ -111,6 +113,10 @@ curl -s 'localhost:18848/v1/ns/instance/list?serviceName=order-svc'
 | 改内容 publish | get 到新内容；list 的 digest 变化 |
 | 删除再 get | get 404；再 delete 404 |
 | 持久化 | kill server 后重启（同 data-dir），get 恢复出厂内容仍在 |
+| 历史 | 连续发布 v1/v2/v3 后 `config history --data-id app.yaml` | 3 条记录新→旧（v3 在首行），同内容重复发布不新增记录 |
+| 回滚 | `config rollback --data-id app.yaml --version 1` | get 回到 v1 内容；history 新增一条 publish（回滚本身可再回滚） |
+| 回滚不存在版本 | `--version 999` | 404 `history entry not found` |
+| 回滚到删除记录 | 先 delete 再回滚到其 delete 版本 | 400 `invalid rollback target` |
 
 ```bash
 pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
@@ -212,7 +218,7 @@ grep -o 'bootstrapToken[^,]*' /tmp/authtest.log    # 取一次性 token（形如
 | ⑨ reader 写 | ⑥ 换 RT | `403` |
 | ⑩ 错密码 | ⑤ 改 password=bad | `401` |
 
-> WS 鉴权走 `ws://…/ws?token=<JWT>` 查询参数；SDK 的 `WithToken` 选项尚未实现（见 design-m3 §10 备注），此项目前用 curl 验证：无 token 的 /ws 升级请求返回 401。
+> WS 鉴权走 `ws://…/ws?token=<JWT>` 查询参数；SDK 用 `mininacos.WithToken(jwt)` 即可同时覆盖 HTTP Bearer 与 WS token（单测 `TestWithToken*` 覆盖）。手动验证：无 token 的 /ws 升级请求返回 401。
 
 ---
 
@@ -235,25 +241,76 @@ go run ./examples/subscriber --addr 127.0.0.1:18848 --data-id gray.yaml --servic
 
 ---
 
-## 8. 进阶（可选）
+## 8. M4：可观测与线性一致读
+
+### 8.1 /metrics（Prometheus 文本格式）
+
+任一模式的服务端均可（下例单机 18848）：
+
+```bash
+./bin/mini-nacos server --port 18848 --data-dir /tmp/m4test --log-level info &
+curl -s localhost:18848/metrics | grep -E '^# TYPE|^mini_nacos' | head -20
+```
+
+**预期**：`Content-Type: text/plain; version=0.0.4`；注册若干请求后能看到：
+
+| 指标 | 含义 |
+|---|---|
+| `mini_nacos_http_requests_total{code,method,path}` | HTTP 请求计数（/metrics 抓取自身不计入） |
+| `mini_nacos_ws_connections` / `mini_nacos_ws_frames_total{dir}` | WS 连接数 gauge / 帧计数（跑 examples/subscriber 时 >0） |
+| `mini_nacos_naming_instances` / `mini_nacos_config_total` | 业务量 gauge（bootstrap 每 5s 采集，注册/发布后约 5s 生效） |
+| `mini_nacos_raft_term/commit_index/applied_index` | 仅集群模式 |
+| `mini_nacos_readindex_requests_total{result}` | 线性一致读路径（result=linearizable\|local） |
+
+### 8.2 线性一致读（X-Mini-Nacos-Read 头）
+
+```bash
+curl -si 'localhost:18848/v1/ns/instance/list?serviceName=order-svc' | grep -i x-mini-nacos-read
+# 单机预期：X-Mini-Nacos-Read: linearizable（standalone 同步 Apply，天然线性一致）
+```
+
+集群（接 §5 的三节点）：Leader 节点返回 `linearizable`；Follower 节点返回 `local`（本地
+最终一致读，诚实降级而非错误）：
+
+```bash
+for i in 1 2 3; do curl -si "localhost:1887$i/v1/ns/instance/list?serviceName=svc" | grep -i x-mini-nacos-read; done
+# 预期：恰好 1 个 linearizable（leader），2 个 local（follower）
+```
+
+### 8.3 SDK 鉴权与多地址（对照代码）
+
+- `mininacos.WithToken(jwt)`：HTTP 注入 `Authorization: Bearer`，WS 拨号带 `?token=`（§6 auth 服务端可联测）。
+- `mininacos.WithBackupServers(addrB,…)`：主地址网络错误或 503 时自动换机重试一次（写操作幂等，安全）。
+- 两者均已由 sdk 单测覆盖（`TestWithToken*`、`TestFailover*`），如需手测可参考 `examples/demo` 改造。
+
+```bash
+pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
+```
+
+---
+
+## 9. 进阶（可选）
 
 - **WAL 半写恢复**：kill -9 server 后向 `data/wal/*.log` 末尾追加半行 JSON 再启动 → 正常恢复且该行被截断（单测 `TestLogStore_TornTail` 覆盖；手动复现：`echo -n '{"index":99' >> data/wal/00000001.log`）。
 - **中部损坏拒启**：把日志第 2 行改坏（保留第 3 行完好）再启动 → 报 `middle corruption` 拒绝启动。
 - **快照与慢消费者**：触发条件分别是写入 1 万条与订阅者停读 256 帧，手动构造成本高，由 `TestRaft_Snapshot*` / `TestConn_SlowConsumer` 覆盖，此处不手测。
 
-## 9. 覆盖对照表
+## 10. 覆盖对照表
 
 | 功能 | 自动化 | 手动章节 |
 |---|---|---|
 | 注册/心跳/TTL/幂等 | naming 单测 + accept-m1 | §3.2 |
 | 配置 CRUD 与持久化 | configsvc/server 单测 + accept-m1 | §3.3 |
+| 配置历史与回滚 | configsvc 单测 + server 端点测试 | §3.3 |
 | WS 推送/热更新/重连 | ws/sdk 单测 + accept-m2 | §4 |
 | 集群选主/转发/换主/追平 | raft 单测 + TestM3 全栈 + accept-m3 | §5 |
 | 认证与角色 | authsvc/server 单测 | §6 |
+| SDK 鉴权与多地址 | sdk 单测 | §6/§8.3 |
 | 灰度 | configsvc/ws 单测 + accept-m3 | §7 |
-| 存储边界 | storage 单测 | §8 |
+| /metrics 与线性一致读 | metrics/server 单测 | §8 |
+| 存储边界 | storage 单测 | §9 |
 
-## 10. 常见问题
+## 11. 常见问题
 
 | 现象 | 处置 |
 |---|---|

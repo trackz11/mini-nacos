@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,4 +107,67 @@ func TestTransport_ReconnectAndReplay(t *testing.T) {
 	require.NoError(t, tp.Close())
 	require.NoError(t, tp.Close())
 	require.ErrorIs(t, tp.Send(Message{Type: "late"}), ErrClosed)
+}
+
+// TestTransport_TokenQuery Token 非空时拨号 URL 应携带 ?token= 查询参数。
+func TestTransport_TokenQuery(t *testing.T) {
+	tokens := make(chan string, 1)
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		tokens <- req.URL.Query().Get("token")
+		c, err := up.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		for { // 保持连接
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	cfg := DefaultWSConfig(strings.TrimPrefix(srv.URL, "http://"))
+	cfg.Token = "t123"
+	cfg.PingPeriod = time.Minute // 测试内不做保活，避免空闲误判
+
+	require.NoError(t, NewWS(cfg).Dial(context.Background()))
+	select {
+	case got := <-tokens:
+		require.Equal(t, "t123", got)
+	case <-time.After(3 * time.Second):
+		t.Fatal("token not received within 3s")
+	}
+}
+
+// TestTransport_DialFailover 首地址不可达时应换下一个地址建连，成功后粘住。
+func TestTransport_DialFailover(t *testing.T) {
+	// 先占一个端口再释放，得到一个确定性的「死地址」
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	deadAddr := l.Addr().String()
+	require.NoError(t, l.Close())
+
+	up := websocket.Upgrader{}
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		c, err := up.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		for {
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer live.Close()
+	liveAddr := strings.TrimPrefix(live.URL, "http://")
+
+	pick := NewServers(deadAddr, liveAddr)
+	cfg := DefaultWSConfig("") // Servers 非 nil 时 Addr 被忽略
+	cfg.Servers = pick
+	cfg.PingPeriod = time.Minute
+
+	require.NoError(t, NewWS(cfg).Dial(context.Background()))
+	require.Equal(t, liveAddr, pick.Current())
 }

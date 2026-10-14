@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/zelinw/mini-nacos/internal/config"
 	"github.com/zelinw/mini-nacos/internal/configsvc"
 	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/zelinw/mini-nacos/internal/metrics"
 	"github.com/zelinw/mini-nacos/internal/naming"
 )
 
@@ -395,4 +397,132 @@ func doJSONWithHeader(t *testing.T, method, url string, body any, hdr map[string
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	return resp, string(raw)
+}
+
+// TestConfigHistoryAndRollback 历史/回滚端点全链路（design-m4 §1）。
+func TestConfigHistoryAndRollback(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+	pub := func(content string) {
+		resp, _ := doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config",
+			map[string]any{"dataId": "app.yaml", "content": content})
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+
+	pub("v1")
+	pub("v1") // 同内容 no-op：不记历史
+	pub("v2")
+
+	resp, raw := doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config/history?dataId=app.yaml", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var hr historyResponse
+	require.NoError(t, json.Unmarshal([]byte(raw), &hr))
+	require.Equal(t, 2, hr.Count, "same-digest publish must not be recorded")
+	require.Equal(t, uint64(2), hr.Items[0].Version, "newest first")
+	require.Equal(t, "publish", hr.Items[0].Type)
+
+	// 回滚到 v1：内容恢复，历史新增一条 publish
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config/rollback",
+		map[string]any{"dataId": "app.yaml", "version": 1})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_, raw = doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config?dataId=app.yaml", nil)
+	var cfg configsvc.Config
+	require.NoError(t, json.Unmarshal([]byte(raw), &cfg))
+	require.Equal(t, "v1", cfg.Content)
+	_, raw = doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config/history?dataId=app.yaml", nil)
+	require.NoError(t, json.Unmarshal([]byte(raw), &hr))
+	require.Equal(t, 3, hr.Count)
+
+	// 错误分支：未知版本 404；version 缺失 400；未知配置 404
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config/rollback",
+		map[string]any{"dataId": "app.yaml", "version": 999})
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config/rollback", map[string]any{"dataId": "app.yaml"})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config/history?dataId=no-such", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	// 删除记录不可作为回滚目标：发布→删除→回滚到 delete 条目 → 400
+	pub("v3")
+	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/v1/cs/config?dataId=app.yaml", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_, raw = doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config/history?dataId=app.yaml", nil)
+	require.NoError(t, json.Unmarshal([]byte(raw), &hr))
+	var deleteVersion uint64
+	for _, it := range hr.Items {
+		if it.Type == "delete" {
+			deleteVersion = it.Version
+		}
+	}
+	require.NotZero(t, deleteVersion)
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config/rollback",
+		map[string]any{"dataId": "app.yaml", "version": deleteVersion})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// ---------- M4：metrics 与线性一致读（design-m4 §3/§4） ----------
+
+// fakeReader 可编程 LinearizableReader：fail=true 模拟非 Leader（确认失败）。
+type fakeReader struct {
+	fail  bool
+	index uint64
+}
+
+func (f *fakeReader) ReadIndex(context.Context) (uint64, error) {
+	if f.fail {
+		return 0, errors.New("no leader")
+	}
+	return f.index, nil
+}
+
+func (f *fakeReader) WaitApplied(context.Context, uint64) error { return nil }
+
+func newM4Server(t *testing.T, reader consensus.LinearizableReader, m *metrics.Registry) *httptest.Server {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	hb := config.HeartbeatConfig{LeaseTTL: time.Hour, EvictAfter: time.Hour, CheckEvery: time.Hour}
+	svc := naming.New(hb, nil, log)
+	svc.BindConsensus(&fakeCons{sm: svc})
+	cfgSvc := configsvc.New(log)
+	cfgSvc.BindConsensus(&fakeCons{sm: cfgSvc})
+	ts := httptest.NewServer(New(Options{
+		Naming: svc, Config: cfgSvc, NodeID: "solo",
+		Reader: reader, Metrics: m, Logger: log,
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// TestMetricsEndpoint /metrics 输出文本格式；请求计数生效且抓取自身不计入。
+func TestMetricsEndpoint(t *testing.T) {
+	m := metrics.New()
+	ts := newM4Server(t, nil, m)
+
+	resp, _ := doJSON(t, http.MethodGet, ts.URL+"/healthz", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, raw := doJSON(t, http.MethodGet, ts.URL+"/metrics", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "text/plain; version=0.0.4; charset=utf-8", resp.Header.Get("Content-Type"))
+	require.Contains(t, raw, "# TYPE mini_nacos_http_requests_total counter")
+	require.Contains(t, raw, `mini_nacos_http_requests_total{code="200",method="GET",path="/healthz"} 1`)
+	require.NotContains(t, raw, `path="/metrics"`, "scrape itself must not be counted")
+}
+
+// TestLinearizeRead_Header 业务 GET 经 ReadIndex 标注一致性级别；确认失败诚实降级 local。
+func TestLinearizeRead_Header(t *testing.T) {
+	ts := newM4Server(t, &fakeReader{index: 3}, nil)
+	resp, _ := doJSON(t, http.MethodGet, ts.URL+"/v1/ns/service/list", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "linearizable", resp.Header.Get(readHeader))
+
+	tsFail := newM4Server(t, &fakeReader{fail: true}, nil)
+	resp, _ = doJSON(t, http.MethodGet, tsFail.URL+"/v1/ns/service/list", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "local", resp.Header.Get(readHeader))
+
+	// 未接线（Reader=nil）：不加头，行为与 M3 一致
+	tsPlain := newM4Server(t, nil, nil)
+	resp, _ = doJSON(t, http.MethodGet, tsPlain.URL+"/v1/ns/service/list", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Empty(t, resp.Header.Get(readHeader))
 }

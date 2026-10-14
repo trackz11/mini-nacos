@@ -23,6 +23,7 @@ import (
 	"github.com/zelinw/mini-nacos/internal/configsvc"
 	"github.com/zelinw/mini-nacos/internal/consensus"
 	"github.com/zelinw/mini-nacos/internal/consensus/standalone"
+	"github.com/zelinw/mini-nacos/internal/metrics"
 	"github.com/zelinw/mini-nacos/internal/naming"
 	"github.com/zelinw/mini-nacos/internal/raft"
 	"github.com/zelinw/mini-nacos/internal/server"
@@ -148,6 +149,7 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 	}
 
 	var cons consensus.Consensus
+	var raftNode *raft.Node
 	snap := &snapshotAgg{namingSvc: svc, configSvc: cfgSvc, authSvc: authSvc}
 	if len(cfg.Cluster) == 0 {
 		// 单机模式：直通实现，行为与 M1/M2 一致
@@ -181,6 +183,7 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 		})
 		svc.SetLeaseCheckEnabled(false) // 初始 Follower，当选后再开
 		cons = node
+		raftNode = node
 		raftHandler = raft.HTTPHandler(node)
 		clusterInfo = node
 	}
@@ -191,6 +194,13 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 		authSvc.BindConsensus(cons)
 	}
 	svc.Start(ctx)
+
+	// 线性一致读能力：raft/standalone 均实现 LinearizableReader（design-m4 §4.2）
+	var reader consensus.LinearizableReader
+	if lr, ok := cons.(consensus.LinearizableReader); ok {
+		reader = lr
+	}
+	go pollGauges(ctx, svc, cfgSvc, raftNode)
 
 	gw := ws.New(cfgSvc, svc, logger)
 
@@ -210,6 +220,8 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 				WSHandler:   gw.Handler(),
 				RaftHandler: raftHandler,
 				Cluster:     clusterInfo,
+				Reader:      reader,
+				Metrics:     metrics.Default,
 				Logger:      logger,
 			}),
 			ReadHeaderTimeout: 5 * time.Second,
@@ -241,6 +253,28 @@ func (a *app) close() {
 	}
 	if a.cons != nil {
 		_ = a.cons.Close() // 内部关闭并刷盘存储
+	}
+}
+
+// pollGauges 周期采集业务与 Raft 指标到全局注册表（design-m4 §3）；
+// raftNode 为 nil（单机）时跳过 Raft 三项。
+func pollGauges(ctx context.Context, svc *naming.Service, cfgSvc *configsvc.Service, raftNode *raft.Node) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			metrics.Default.Set("mini_nacos_naming_instances", float64(svc.InstanceCount()), nil)
+			metrics.Default.Set("mini_nacos_config_total", float64(cfgSvc.Count()), nil)
+			if raftNode != nil {
+				st := raftNode.Status()
+				metrics.Default.Set("mini_nacos_raft_term", float64(st.Term), nil)
+				metrics.Default.Set("mini_nacos_raft_commit_index", float64(st.CommitIndex), nil)
+				metrics.Default.Set("mini_nacos_raft_applied_index", float64(raftNode.AppliedIndex()), nil)
+			}
+		}
 	}
 }
 

@@ -168,6 +168,11 @@ func (s *Service) ListServices(ns string, offset, limit int) ([]string, int) {
 	return s.reg.listServices(ns, offset, limit)
 }
 
+// InstanceCount 全部命名空间的实例总数（metrics 采集用）。
+func (s *Service) InstanceCount() int {
+	return len(s.reg.allInstances())
+}
+
 // Subscribe 订阅实例变更事件（M2 由 WS 网关订阅并转推）。
 func (s *Service) Subscribe(fn func(ChangeEvent)) {
 	s.notifier.Subscribe(fn)

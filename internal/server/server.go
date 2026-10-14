@@ -21,6 +21,8 @@ import (
 
 	"github.com/zelinw/mini-nacos/internal/authsvc"
 	"github.com/zelinw/mini-nacos/internal/configsvc"
+	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/zelinw/mini-nacos/internal/metrics"
 	"github.com/zelinw/mini-nacos/internal/naming"
 )
 
@@ -54,9 +56,11 @@ type Options struct {
 	Config      *configsvc.Service
 	Auth        *authsvc.Service // nil = 鉴权关闭（--auth off）
 	NodeID      string
-	WSHandler   http.Handler // /ws
-	RaftHandler http.Handler // /raft/*（绕过业务鉴权：节点间信任由部署网络保障）
-	Cluster     ClusterInfo  // nil = 单机模式（不转发）
+	WSHandler   http.Handler                 // /ws
+	RaftHandler http.Handler                 // /raft/*（绕过业务鉴权：节点间信任由部署网络保障）
+	Cluster     ClusterInfo                  // nil = 单机模式（不转发）
+	Reader      consensus.LinearizableReader // nil = 业务读不做 ReadIndex（纯本地读）
+	Metrics     *metrics.Registry            // nil = 不挂 /metrics、不打点
 	Logger      *slog.Logger
 }
 
@@ -81,6 +85,8 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /v1/cs/config", cs.handleGet)
 	mux.HandleFunc("DELETE /v1/cs/config", cs.handleDelete)
 	mux.HandleFunc("GET /v1/cs/config/list", cs.handleList)
+	mux.HandleFunc("GET /v1/cs/config/history", cs.handleHistory)
+	mux.HandleFunc("POST /v1/cs/config/rollback", cs.handleRollback)
 	mux.HandleFunc("POST /v1/cs/config/beta", cs.handleBetaPublish)
 	mux.HandleFunc("POST /v1/cs/config/beta/release", cs.handleBetaRelease)
 	mux.HandleFunc("POST /v1/cs/config/beta/abandon", cs.handleBetaAbandon)
@@ -90,6 +96,9 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /v1/auth/user/list", au.handleUserList)
 	mux.HandleFunc("GET /v1/operator/status", op.handleStatus)
 	mux.Handle("GET /healthz", NewHealthzHandler(o.NodeID))
+	if o.Metrics != nil {
+		mux.Handle("GET /metrics", o.Metrics.Handler())
+	}
 	if o.WSHandler != nil {
 		mux.Handle("GET /ws", o.WSHandler)
 	}
@@ -98,10 +107,75 @@ func New(o Options) http.Handler {
 	}
 
 	var h http.Handler = mux
+	h = linearizeMiddleware(h, o.Reader, logger, o.Metrics)
 	h = forwardMiddleware(h, o.Cluster, o.NodeID, logger)
 	h = authMiddleware(h, &o, logger)
 	h = WithMiddleware(h, logger)
+	h = requestMetrics(h, o.Metrics)
 	return h
+}
+
+// ---------- 中间件：线性一致读（M4，design-m4 §4.2） ----------
+
+// readHeader 读一致性级别标注：linearizable = 经 ReadIndex 确认，local = 本地读。
+const readHeader = "X-Mini-Nacos-Read"
+
+// linearizeMiddleware 业务 GET（/v1/ns/、/v1/cs/）先走 ReadIndex：Leader 记录
+// commitIndex 并以一轮心跳确认领导权，等应用追平后再放行；非 Leader / 确认失败 /
+// 等待超时退化为本地读。两条路径都以 readHeader 标注，客户端可感知一致性级别。
+// Follower 不把读转发给 Leader（避免放大故障）——本地读是诚实降级而非错误。
+func linearizeMiddleware(next http.Handler, reader consensus.LinearizableReader, logger *slog.Logger, m *metrics.Registry) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reader == nil || r.Method != http.MethodGet ||
+			(!strings.HasPrefix(r.URL.Path, "/v1/ns/") && !strings.HasPrefix(r.URL.Path, "/v1/cs/")) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		result := "local"
+		if _, err := readConfirmed(r, reader); err == nil {
+			result = "linearizable"
+		} else {
+			logger.Debug("linearizable read falls back to local",
+				slog.String("path", r.URL.Path), slog.String("err", err.Error()))
+		}
+		if m != nil {
+			m.Add("mini_nacos_readindex_requests_total", 1, map[string]string{"result": result})
+		}
+		w.Header().Set(readHeader, result)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// readConfirmed ReadIndex 确认 + 等待应用追平；任一环节失败返回错误。
+func readConfirmed(r *http.Request, reader consensus.LinearizableReader) (uint64, error) {
+	idxCtx, idxCancel := context.WithTimeout(r.Context(), time.Second)
+	defer idxCancel()
+	idx, err := reader.ReadIndex(idxCtx)
+	if err != nil {
+		return 0, err
+	}
+	waitCtx, waitCancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer waitCancel()
+	return idx, reader.WaitApplied(waitCtx, idx)
+}
+
+// requestMetrics 最外层请求计数，按 method/path/code 聚合（业务路径均为固定
+// 路由串，无 label 基数问题）；/metrics 抓取自身不计入，避免噪声。
+func requestMetrics(next http.Handler, m *metrics.Registry) http.Handler {
+	if m == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		m.Add("mini_nacos_http_requests_total", 1, map[string]string{
+			"method": r.Method, "path": r.URL.Path, "code": strconv.Itoa(rec.status),
+		})
+	})
 }
 
 // ---------- 中间件：认证（design-m3 §6.2） ----------
@@ -116,7 +190,8 @@ func authMiddleware(next http.Handler, o *Options, logger *slog.Logger) http.Han
 			return
 		}
 		path := r.URL.Path
-		if path == "/healthz" || path == "/v1/auth/login" || len(path) >= 6 && path[:6] == "/raft/" {
+		// /metrics 与 healthz 同级放开（运维端点，生产部署由网络层保护）
+		if path == "/healthz" || path == "/metrics" || path == "/v1/auth/login" || len(path) >= 6 && path[:6] == "/raft/" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -618,6 +693,70 @@ func (cs *csAPI) handleBetaAbandon(w http.ResponseWriter, r *http.Request) {
 	writeOK(w)
 }
 
+// ---------- 配置历史与回滚（M4，design-m4 §1） ----------
+
+type historyItem struct {
+	Version   uint64    `json:"version"`
+	Type      string    `json:"type"`
+	Digest    string    `json:"digest"`
+	Format    string    `json:"format"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type historyResponse struct {
+	Count int           `json:"count"`
+	Items []historyItem `json:"items"`
+}
+
+// handleHistory 返回变更历史（新→旧）；无历史且配置不存在 → 404。
+func (cs *csAPI) handleHistory(w http.ResponseWriter, r *http.Request) {
+	key, ok := cs.parseKey(w, r)
+	if !ok {
+		return
+	}
+	entries, err := cs.svc.History(key.Namespace, key.Group, key.DataID)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	resp := historyResponse{Count: len(entries), Items: make([]historyItem, 0, len(entries))}
+	for _, e := range entries {
+		resp.Items = append(resp.Items, historyItem{
+			Version: e.Version, Type: e.Type, Digest: e.Digest,
+			Format: e.Format, UpdatedAt: e.UpdatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type rollbackRequest struct {
+	Namespace string `json:"namespace"`
+	Group     string `json:"group"`
+	DataID    string `json:"dataId"`
+	Version   uint64 `json:"version"`
+}
+
+// handleRollback 回滚到指定历史版本（内部实现为一次普通发布旧内容）。
+func (cs *csAPI) handleRollback(w http.ResponseWriter, r *http.Request) {
+	var req rollbackRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Version == 0 {
+		writeError(w, http.StatusBadRequest, "version is required (see config history)")
+		return
+	}
+	key, err := cs.validateKey(w, req.Namespace, req.Group, req.DataID)
+	if err != nil {
+		return
+	}
+	if err := cs.svc.Rollback(r.Context(), key, req.Version); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeOK(w)
+}
+
 // validateKey 校验并补默认值，失败时已写响应。
 func (cs *csAPI) validateKey(w http.ResponseWriter, ns, group, dataID string) (configsvc.Key, error) {
 	if ns == "" {
@@ -831,9 +970,11 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	case errors.Is(err, naming.ErrInstanceNotFound),
 		errors.Is(err, naming.ErrServiceNotFound),
 		errors.Is(err, configsvc.ErrConfigNotFound),
+		errors.Is(err, configsvc.ErrHistoryNotFound),
 		errors.Is(err, authsvc.ErrUserNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, configsvc.ErrNoGray):
+	case errors.Is(err, configsvc.ErrNoGray),
+		errors.Is(err, configsvc.ErrInvalidRollbackTarget):
 		writeError(w, http.StatusBadRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal error")

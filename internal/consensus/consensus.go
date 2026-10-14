@@ -80,3 +80,13 @@ func (e *NotLeaderError) Error() string {
 	}
 	return "not leader, leader addr: " + e.Leader
 }
+
+// LinearizableReader 可选能力（M4，design-m4 §4）：读路径据此获得线性一致读。
+// raft 实现完整 ReadIndex 协议；standalone 单机同步 Apply，天然线性一致。
+// 非 Leader 或领导权确认失败时 ReadIndex 返回错误，调用方退化为本地读。
+type LinearizableReader interface {
+	// ReadIndex 记录当前 commitIndex 并向多数派发一轮心跳确认领导权，返回确认点位。
+	ReadIndex(ctx context.Context) (uint64, error)
+	// WaitApplied 阻塞直到状态机应用追平 index（或 ctx 取消/超时）。
+	WaitApplied(ctx context.Context, index uint64) error
+}

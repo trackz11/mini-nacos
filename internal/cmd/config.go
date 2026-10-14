@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -15,7 +16,8 @@ func newConfigCmd() *cobra.Command {
 		Short: "Manage configs on the server",
 	}
 	cmd.AddCommand(newConfigPublishCmd(), newConfigGetCmd(), newConfigDeleteCmd(), newConfigListCmd(),
-		newConfigBetaCmd(), newConfigBetaReleaseCmd(), newConfigBetaAbandonCmd())
+		newConfigBetaCmd(), newConfigBetaReleaseCmd(), newConfigBetaAbandonCmd(),
+		newConfigHistoryCmd(), newConfigRollbackCmd())
 	return cmd
 }
 
@@ -239,5 +241,76 @@ func newConfigListCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("namespace", "public", "config namespace")
+	return cmd
+}
+
+// ---------- 变更历史与回滚 ----------
+
+func newConfigHistoryCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "history",
+		Short: "Show change history of a config (newest first)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dataID, err := requireDataID(cmd)
+			if err != nil {
+				return err
+			}
+			ns, _ := cmd.Flags().GetString("namespace")
+			group, _ := cmd.Flags().GetString("group")
+			cl := newAPIClient(cmd)
+			var out struct {
+				Count int `json:"count"`
+				Items []struct {
+					Version   uint64    `json:"version"`
+					Type      string    `json:"type"`
+					Digest    string    `json:"digest"`
+					UpdatedAt time.Time `json:"updatedAt"`
+				} `json:"items"`
+			}
+			q := url.Values{"namespace": {ns}, "group": {group}, "dataId": {dataID}}
+			if err := cl.get("/v1/cs/config/history", q, &out); err != nil {
+				return err
+			}
+			for _, it := range out.Items { // 服务端已按新→旧返回
+				short := it.Digest
+				if len(short) > 12 {
+					short = short[:12]
+				}
+				fmt.Printf("v%d  %s  digest=%s  %s\n", it.Version, it.Type, short, it.UpdatedAt.Format(time.RFC3339))
+			}
+			fmt.Printf("total %d\n", out.Count)
+			return nil
+		},
+	}
+	configFlags(cmd)
+	return cmd
+}
+
+func newConfigRollbackCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "rollback",
+		Short: "Roll back a config to a history version",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dataID, err := requireDataID(cmd)
+			if err != nil {
+				return err
+			}
+			ns, _ := cmd.Flags().GetString("namespace")
+			group, _ := cmd.Flags().GetString("group")
+			version, _ := cmd.Flags().GetUint64("version")
+			if version == 0 {
+				return fmt.Errorf("--version is required")
+			}
+			cl := newAPIClient(cmd)
+			body := map[string]any{"namespace": ns, "group": group, "dataId": dataID, "version": version}
+			if err := cl.doJSON("POST", "/v1/cs/config/rollback", body, nil); err != nil {
+				return err
+			}
+			fmt.Printf("rolled back %s#%s#%s to v%d\n", ns, group, dataID, version)
+			return nil
+		},
+	}
+	configFlags(cmd)
+	cmd.Flags().Uint64("version", 0, "history version to roll back to (required)")
 	return cmd
 }
