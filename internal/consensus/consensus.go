@@ -1,0 +1,63 @@
+// Package consensus 定义一致性层的命令与接口（§5）：纯接口/类型包，不含实现。
+// M1 由 internal/consensus/standalone 直通实现，M3 可替换为 raft 而接口不变。
+package consensus
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+)
+
+// CommandType 写命令类型；一切内存变更都必须经 Command → Apply。
+type CommandType string
+
+const (
+	CmdRegister      CommandType = "Register"
+	CmdDeregister    CommandType = "Deregister"
+	CmdMarkUnhealthy CommandType = "MarkUnhealthy"
+	CmdMarkHealthy   CommandType = "MarkHealthy"
+	CmdEvict         CommandType = "Evict"
+)
+
+// Command 是写操作的唯一载体；Payload 用 RawMessage 保证嵌套 JSON 可读。
+type Command struct {
+	Type    CommandType     `json:"type"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+// NewCommand 集中完成 payload 序列化；v 为 nil 时 payload 为 "null"。
+func NewCommand(t CommandType, v any) (Command, error) {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return Command{}, fmt.Errorf("marshal payload for %s: %w", t, err)
+	}
+	return Command{Type: t, Payload: payload}, nil
+}
+
+// DecodePayload 集中完成 payload 反序列化。
+func DecodePayload(c Command, v any) error {
+	if err := json.Unmarshal(c.Payload, v); err != nil {
+		return fmt.Errorf("decode payload for %s: %w", c.Type, err)
+	}
+	return nil
+}
+
+// StateMachine 由一致性层串行调用 Apply；实现必须幂等（§7.2），且 Apply 内只做纯内存操作。
+type StateMachine interface{ Apply(cmd Command) error }
+
+// Consensus 写路径的唯一入口；单机实现全程串行，天然满足单写者。
+type Consensus interface {
+	Propose(ctx context.Context, cmd Command) error // 提交并等待应用完成
+	LeaderAddr() string                             // 单机恒返回 NodeID
+	Close() error
+}
+
+// NotLeaderError M1 不会产生；为 M3 写请求重定向到 Leader 预留。
+type NotLeaderError struct{ Leader string }
+
+func (e *NotLeaderError) Error() string {
+	if e.Leader == "" {
+		return "not leader"
+	}
+	return "not leader, leader addr: " + e.Leader
+}

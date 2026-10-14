@@ -1,0 +1,4 @@
+# 默认 linters（errcheck/gosimple/govet/ineffassign/staticcheck/unused）之外，仅额外启用 gofmt。
+linters:
+  enable:
+    - gofmt

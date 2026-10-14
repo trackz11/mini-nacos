@@ -1,0 +1,13 @@
+build:
+	go build -o bin/mini-nacos ./cmd/mini-nacos
+
+test:
+	go test ./... -race -count=1
+
+lint:
+	golangci-lint run
+
+accept-m1: build
+	./scripts/accept-m1.sh
+
+.PHONY: build test lint accept-m1

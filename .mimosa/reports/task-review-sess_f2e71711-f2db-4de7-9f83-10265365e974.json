@@ -1,0 +1,385 @@
+{
+  "schema_version": "mimosa-task-review/v2",
+  "run_id": "20261014T092601296Z-56715-352d33efda54",
+  "run_status": "completed",
+  "errors": [],
+  "coverage": {
+    "schema_version": "mimosa-hook-coverage/v1",
+    "status": "complete",
+    "scope": "hook_observed_diff",
+    "baseline": {
+      "complete": true,
+      "captured_files": 14,
+      "candidate_limit": 5000,
+      "truncated": false,
+      "enumeration_error_count": 0,
+      "snapshot_error_count": 0,
+      "compensated_target_count": 14
+    },
+    "change_tracking": {
+      "touched_observed": 14,
+      "touched_retained": 14,
+      "truncated": false,
+      "bash_mutation": false,
+      "bash_discovered": 0,
+      "bash_discovery_limit": 80,
+      "bash_discovery_truncated": false
+    },
+    "candidates": {
+      "eligible_files": 14,
+      "selected_files": 14,
+      "limit": 20,
+      "truncated": false
+    },
+    "scanning": {
+      "required_files": 14,
+      "scanned_files": 14,
+      "skipped_files": 0,
+      "failed_files": 0,
+      "project_checks_required": 0,
+      "project_checks_completed": 0
+    },
+    "notification": {
+      "eligible_findings": 1,
+      "detailed_findings": 0,
+      "detail_limit": 3,
+      "truncated": true
+    },
+    "reason_counts": {},
+    "reasons": [],
+    "reasons_truncated": false
+  },
+  "generated_at": "2026-10-14T09:26:01.296Z",
+  "session_id": "sess_f2e71711-f2db-4de7-9f83-10265365e974",
+  "target": ".",
+  "revision": null,
+  "rules_version": "unavailable",
+  "diff_hash": "7470acd16cdd3741d1dbda4a77201fd2aedd2fbbdd8b434ca0e3ad929201f4a9",
+  "diff": {
+    "algorithm": "sha256",
+    "changed_file_count": 14,
+    "changed_files": [
+      {
+        "file": "internal/bootstrap/bootstrap_test.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 139
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "adcb23a82a6b230d79ffa6407481a9a97cfb334c944ff0b5dae8f7c6fb1cf68f"
+      },
+      {
+        "file": "internal/bootstrap/bootstrap.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 3
+          },
+          {
+            "start": 13,
+            "end": 13
+          },
+          {
+            "start": 17,
+            "end": 19
+          },
+          {
+            "start": 21,
+            "end": 21
+          },
+          {
+            "start": 27,
+            "end": 80
+          },
+          {
+            "start": 85,
+            "end": 87
+          },
+          {
+            "start": 92,
+            "end": 92
+          },
+          {
+            "start": 100,
+            "end": 100
+          },
+          {
+            "start": 106,
+            "end": 106
+          },
+          {
+            "start": 113,
+            "end": 113
+          }
+        ],
+        "before_hash": "b1e8fb8ccec116718f192633d9c86cf5f66b4c8cb475b4b6c527277826af3edf",
+        "after_hash": "9c6f15765cee224dd7c404210d8b80ae6d10bea16290d92aa5c67fb48ab418c0"
+      },
+      {
+        "file": "internal/naming/doc.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 5
+          }
+        ],
+        "before_hash": "817757973aa668477ca7f53ba5e8102843c7a05effb78f69af77a4cb2bf89084",
+        "after_hash": "986e013165c49c0475373524fc6c678617ba0e65f84fee7587fba81560244655"
+      },
+      {
+        "file": "internal/naming/helpers_test.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 75
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "8b152c369f745d82e2a3fd7575ab87dfd0a573a45cc8e9554b64840035a3e5f2"
+      },
+      {
+        "file": "internal/naming/lease_test.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 101
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "5e4f0dca4fa9b3d17994bae6334ef61612e958948fd30d9a0dbcaa9f03792144"
+      },
+      {
+        "file": "internal/naming/lease.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 130
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "4ab7369afed5032545c863d532ec82b9c78d9daf992326141613517705cded18"
+      },
+      {
+        "file": "internal/naming/notifier.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 49
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "51413a194f51f2c172baaa776c3ceda14defe5a9a38a5b635b0fb380375afef7"
+      },
+      {
+        "file": "internal/naming/registry_test.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 213
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "d5c49a17ff0b57028d6e8b209c1bc858670fd8d669dc26b4218a1453a3702e33"
+      },
+      {
+        "file": "internal/naming/registry.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 240
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "77be68cf1631c517baa466d22923bae86c6eb7e67243abc4e2f773e826010ed3"
+      },
+      {
+        "file": "internal/naming/service.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 197
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "0d85b93118f5df5651064ddd35ce036c7c71c5dc67e580b637fd5ab6f014debc"
+      },
+      {
+        "file": "internal/naming/types.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 65
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "79f6451e94850ba2168a13dd2b3e7981fd07611fe05d3fabc67df757705aae5b"
+      },
+      {
+        "file": "internal/server/server_test.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 178
+          }
+        ],
+        "before_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "after_hash": "b71d4293caf325340bb78beec0c12fa90ea7362d0d20860e69af3a1c37dfc39a"
+      },
+      {
+        "file": "internal/server/server.go",
+        "ranges": [
+          {
+            "start": 1,
+            "end": 2
+          },
+          {
+            "start": 7,
+            "end": 10
+          },
+          {
+            "start": 12,
+            "end": 16
+          },
+          {
+            "start": 19,
+            "end": 92
+          },
+          {
+            "start": 106,
+            "end": 341
+          }
+        ],
+        "before_hash": "5ca5f4ab0ed7c5721567b5db412f5eaff4a48578bc321c31c9e6b86db5c1375b",
+        "after_hash": "edbbdd397696ab84d9e5defe4ad585eb99649d10caffab8c2e2f12b3a50d5756"
+      },
+      {
+        "file": "scripts/accept-m1.sh",
+        "ranges": [
+          {
+            "start": 2,
+            "end": 93
+          }
+        ],
+        "before_hash": "c772bf5102d13fc5827c8cf855247e5115cecaad57d67de76acba9cf7264a0ef",
+        "after_hash": "06e4427203b01c888b2facc4dd0acb2527d621e7d19748472a31f28ac0c3d242"
+      }
+    ]
+  },
+  "timing": {
+    "started_at": "2026-10-14T09:26:00.695Z",
+    "completed_at": "2026-10-14T09:26:01.296Z",
+    "duration_ms": 601,
+    "measurement": "hook_wall_clock"
+  },
+  "tokens": {
+    "input": 0,
+    "output": 0,
+    "total": 0,
+    "model_calls": 0,
+    "measurement": "known-zero"
+  },
+  "telemetry": {
+    "schemaVersion": "mimosa-gate-telemetry/v1",
+    "profile": "gate",
+    "operation": "Stop",
+    "outcome": "complete",
+    "latencyMs": 601,
+    "peakMemoryBytes": 210468864,
+    "memoryMeasurement": "max-observed-process-rss",
+    "scannedFiles": 14,
+    "cache": {
+      "hits": 0,
+      "misses": 0,
+      "measurement": "not-applicable"
+    },
+    "denyCount": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0,
+      "modelCalls": 0,
+      "measurement": "known-zero"
+    }
+  },
+  "finding_count": 1,
+  "rewake_finding_count": 0,
+  "evidence_boundary": {
+    "scan": "candidate",
+    "static_fix_verification": "observed_static_only",
+    "runtime_verification": "not_performed"
+  },
+  "finding_events": [
+    {
+      "finding_id": "mimosa-9f580e9f6742f95472f32760",
+      "file": "scripts/accept-m1.sh",
+      "line": 16,
+      "rule_id": "security",
+      "severity": "medium",
+      "category": "命令注入",
+      "status": "candidate",
+      "decision": "advisory",
+      "at": "2026-10-14T09:22:59.548Z",
+      "evidence": {
+        "kind": "source",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "479dd7bd226ab64c98b91fe034b193b9d3c449575b19c4be6579b1e81de44cf5",
+        "runtime_oracle": false
+      }
+    },
+    {
+      "finding_id": "mimosa-9f580e9f6742f95472f32760",
+      "file": "scripts/accept-m1.sh",
+      "line": 19,
+      "severity": "medium",
+      "category": "命令注入",
+      "status": "candidate",
+      "decision": "observe",
+      "at": "2026-10-14T09:26:01.296Z",
+      "evidence": {
+        "kind": "static_scan",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "source": "semgrep",
+        "evidence_hash": "479dd7bd226ab64c98b91fe034b193b9d3c449575b19c4be6579b1e81de44cf5",
+        "runtime_oracle": false
+      }
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "mimosa-9f580e9f6742f95472f32760",
+      "file": "scripts/accept-m1.sh",
+      "line": 19,
+      "end_line": 19,
+      "severity": "medium",
+      "category": "命令注入",
+      "kind": "semgrep",
+      "advisory": true,
+      "status": "candidate",
+      "evidence_boundary": "candidate",
+      "evidence": [
+        {
+          "kind": "static_scan",
+          "boundary": "candidate",
+          "producer": "deterministic",
+          "source": "semgrep",
+          "file": "scripts/accept-m1.sh",
+          "line": 19,
+          "evidence_hash": "479dd7bd226ab64c98b91fe034b193b9d3c449575b19c4be6579b1e81de44cf5",
+          "runtime_oracle": false
+        }
+      ],
+      "already_reported_to_agent": false,
+      "selected_for_rewake": false
+    }
+  ],
+  "artifacts": {
+    "immutable_report": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974-20261014T092601296Z-56715-352d33efda54.json",
+    "latest_report": ".mimosa/reports/task-review-sess_f2e71711-f2db-4de7-9f83-10265365e974.json",
+    "history_summary": ".mimosa/history/run-20261014T092601296Z-56715-352d33efda54.json"
+  }
+}
