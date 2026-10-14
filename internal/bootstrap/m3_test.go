@@ -52,6 +52,25 @@ func TestM3_ThreeNodeFullStack(t *testing.T) {
 	leaderIdx := waitForLeader(t, ports[:], -1, 15*time.Second)
 	base := func(i int) string { return fmt.Sprintf("http://127.0.0.1:%d", ports[i]) }
 
+	// 等 Follower 从心跳学到 leaderId 再写——否则转发层会 503（与 accept-m3 同源竞态）
+	eventually(t, 15*time.Second, "followers learn leader", func() bool {
+		for i := range ports {
+			resp, err := http.Get(base(i) + "/v1/operator/status")
+			if err != nil {
+				return false
+			}
+			var st struct {
+				LeaderID string `json:"leaderId"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&st)
+			_ = resp.Body.Close()
+			if st.LeaderID == "" {
+				return false
+			}
+		}
+		return true
+	})
+
 	// 向 Follower 发注册（验证转发）；任一节点可查
 	followerIdx := (leaderIdx + 1) % 3
 	regBody := `{"serviceName":"order-svc","ip":"10.0.0.1","port":8080}`
