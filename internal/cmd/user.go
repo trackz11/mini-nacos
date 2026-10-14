@@ -20,7 +20,7 @@ func newStatusCmd() *cobra.Command {
 			if err := cl.get("/v1/operator/status", nil, &st); err != nil {
 				return err
 			}
-			keys := []string{"nodeID", "state", "leaderId", "term", "commitIndex", "lastIndex", "snapIndex"}
+			keys := []string{"nodeId", "state", "leaderId", "term", "commitIndex", "lastIndex", "snapIndex", "mode"}
 			for _, k := range keys {
 				if v, ok := st[k]; ok {
 					fmt.Printf("%-12s %v\n", k+":", v)

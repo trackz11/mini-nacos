@@ -765,7 +765,7 @@ func (op *opAPI) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"nodeID": op.nodeID, "state": "leader", "mode": "standalone",
+		"nodeId": op.nodeID, "state": "leader", "mode": "standalone",
 		"term": 1, "commitIndex": 0, "lastIndex": 0,
 	})
 }

@@ -101,7 +101,7 @@ type standaloneInfo struct{ nodeID string }
 func (s standaloneInfo) IsLeader() bool     { return true }
 func (s standaloneInfo) LeaderAddr() string { return "" } // 单机无转发
 func (s standaloneInfo) StatusSnapshot() any {
-	return map[string]any{"nodeID": s.nodeID, "state": "leader", "mode": "standalone"}
+	return map[string]any{"nodeId": s.nodeID, "state": "leader", "mode": "standalone"}
 }
 
 // buildApp 完成装配并启动巡检/选主；不监听端口（ListenAndServe 由 Run 发起）。

@@ -1,0 +1,263 @@
+# mini-nacos 全量测试指南
+
+按本文**从上到下**依次执行，即可完成从单机到集群、从功能到安全的全部验证。每一步都给出命令与预期输出；任何一步与预期不符即停止排查。预计全程 15~20 分钟。
+
+| 版本 | 时间 | 修改人 | 修改简介 |
+|---|---|---|---|
+| v1.0 | 2026-10-14 | zelin | 初版：自动化测试 → 验收脚本 → 手动功能/SDK/集群/认证/灰度，按序执行 |
+
+---
+
+## 0. 环境与准备
+
+要求：Go ≥ 1.22、curl、make（macOS/Linux 通用）。本文所有命令在仓库根目录执行。
+
+```bash
+cd mini-nacos
+make build          # 产出 bin/mini-nacos
+./bin/mini-nacos version   # 预期输出：0.1.0-dev
+```
+
+约定：测试用的临时目录放 `/tmp`，测试完的清理命令随每节给出。**遇到端口占用**（`bind: address already in use`）执行：
+
+```bash
+pkill -f "mini-nacos server" ; sleep 1
+```
+
+---
+
+## 1. 自动化单元测试（一条命令）
+
+```bash
+make test
+```
+
+**预期**：`ok` 开头共 **14 行**（internal 11 个包 + sdk 3 个包），无 FAIL。关键覆盖点：
+
+| 包 | 验证内容 |
+|---|---|
+| storage | WAL 半行截断恢复、中部损坏拒启、分段、快照点提升、meta 持久化 |
+| raft | 选举、复制提交、Follower 重定向、kill Leader 重选、日志冲突回退、快照恢复、落后节点 InstallSnapshot 追平 |
+| naming | Apply 幂等矩阵、TTL 时序、Beat 复活、事件排序与重放抑制、接管宽限 |
+| configsvc | 发布/同内容 no-op/删除幂等、灰度三命令、快照导出恢复 |
+| authsvc | 登录/JWT 过期与篡改、权限矩阵、bootstrap token 一次性、恢复 |
+| server | 校验表、认证 401/403、Follower 转发与 503 |
+| ws | 订阅差异推送、服务推送、慢消费者断开、灰度白名单推送 |
+| sdk | 重连重放、digest 去重、自动心跳重注册、加权轮询、热更新 |
+
+---
+
+## 2. 验收脚本（三套，真二进制）
+
+```bash
+make accept-m1   # 预期末行：PASS: accept-m1
+make accept-m2   # 预期末行：PASS: accept-m2
+make accept-m3   # 预期末行：PASS: accept-m3（约 20 秒，含选主与换主）
+```
+
+各脚本内部步骤（见脚本头部注释）：M1 = 注册→TTL 摘除→幂等→重启僵尸自愈；M2 = 热更新推送→服务推送→重启重连；M3 = 三节点选举→Follower 转发→kill Leader 重选→旧 Leader 追平→灰度。脚本各自清理进程与临时目录。
+
+以下手动测试与脚本互为补充，覆盖脚本未展开的观察点。
+
+---
+
+## 3. 单机功能测试（REST）
+
+### 3.1 启动与探活
+
+```bash
+./bin/mini-nacos server --port 18848 --data-dir /tmp/m1test --log-level info &
+curl -s localhost:18848/healthz        # 预期 {"status":"UP","node":"solo"}
+```
+
+### 3.2 注册 / 心跳 / TTL 摘除（对照表）
+
+```bash
+# ① 注册 2 个实例
+curl -s -X POST localhost:18848/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"order-svc","ip":"10.0.0.1","port":8081,"weight":2}'
+curl -s -X POST localhost:18848/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"order-svc","ip":"10.0.0.2","port":8082}'
+# 均预期 {"ok":true}
+
+# ② 查询
+curl -s 'localhost:18848/v1/ns/instance/list?serviceName=order-svc'
+# 预期 count:2 healthyCount:2，实例按 ip 排序（10.0.0.1 在前），weight 分别为 2 和 1
+```
+
+| 步骤 | 命令 | 预期 |
+|---|---|---|
+| ③ 心跳保活 | `curl -s -X PUT localhost:18848/v1/ns/beat -H 'Content-Type: application/json' -d '{"serviceName":"order-svc","ip":"10.0.0.1","port":8081}'` | `{"ok":true}` |
+| ④ 心跳未知实例 | 同上但 ip 改 10.9.9.9 | HTTP 404（SDK 的重注册信号） |
+| ⑤ 停止心跳（什么都不做）等 **16 秒** | `curl -s '.../instance/list?serviceName=order-svc'` 与 `...&healthyOnly=true` | 全量 count:2；healthyOnly count:0（15s 判不健康） |
+| ⑥ 再等 **15 秒**（累计 31s） | 全量查询 | 两个实例都被摘除：`{"count":0,...}` |
+| ⑦ 重复注册幂等 | 再次注册 10.0.0.1:8081 | 列表 count 仍为 1（覆盖更新） |
+| ⑧ 主动注销 | `curl -s -X DELETE localhost:18848/v1/ns/instance ... -d '{"serviceName":"order-svc","ip":"10.0.0.1","port":8081}'` | `{"ok":true}`；再删一次 404 |
+| ⑨ 参数校验 | 端口 0 / ip 999.1.1.1 / 名字带空格 | 均 400，消息含字段名 |
+
+> 说明：⑤⑥ 的 15s/30s 阈值可用 `--lease-ttl 2s --evict-after 4s --check-every 200ms` 启动来加速观察。
+
+### 3.3 配置中心（REST + CLI）
+
+```bash
+./bin/mini-nacos config publish --server 127.0.0.1:18848 --data-id app.yaml --content 'replicas: 1'
+./bin/mini-nacos config get     --server 127.0.0.1:18848 --data-id app.yaml   # 输出 replicas: 1
+./bin/mini-nacos config list    --server 127.0.0.1:18848                      # 1 条 + digest
+```
+
+| 步骤 | 预期 |
+|---|---|
+| 同内容重复 publish | get 内容不变，updatedAt 不变（同 digest no-op，不触发推送） |
+| 改内容 publish | get 到新内容；list 的 digest 变化 |
+| 删除再 get | get 404；再 delete 404 |
+| 持久化 | kill server 后重启（同 data-dir），get 恢复出厂内容仍在 |
+
+```bash
+pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
+```
+
+---
+
+## 4. WebSocket 推送与 SDK
+
+### 4.1 订阅者 + 热更新
+
+```bash
+./bin/mini-nacos server --port 18848 --data-dir /tmp/m2test --log-level info &
+go run ./examples/subscriber --addr 127.0.0.1:18848 --data-id app.yaml --service order-svc
+```
+
+按序观察（订阅者窗口持续输出单行事件）：
+
+| 步骤 | 命令（新终端） | 订阅者预期输出 |
+|---|---|---|
+| ① 发布 v1 | `./bin/mini-nacos config publish --server 127.0.0.1:18848 --data-id app.yaml --content a` | `CONFIG app.yaml digest=… len=1` |
+| ② 热更新 | content 改为 `bb` | `… len=2`（秒级到达） |
+| ③ 实例上线 ×2 | curl 注册两个 order-svc 实例 | `SERVICE order-svc count=1` → `count=2` |
+| ④ 实例下线 | 停止心跳等摘除（或手动 DELETE） | `SERVICE order-svc count=…` 递减 |
+| ⑤ 断线重连 | `pkill -f "mini-nacos server"` 后用**同 data-dir** 重启 | 订阅者自动重连；发布 `ccc` 后输出 `len=3` |
+
+### 4.2 重启恢复（服务端视角）
+
+第 ⑤ 步重启后：`./bin/mini-nacos config get ... --data-id app.yaml` 输出 `ccc`——配置经 WAL 恢复；实例表重放后由 TTL 自愈。
+
+---
+
+## 5. 三节点集群
+
+### 5.1 启动（三个终端或一条命令）
+
+```bash
+M="n1=127.0.0.1:18871,n2=127.0.0.1:18872,n3=127.0.0.1:18873"
+for i in 1 2 3; do
+  ./bin/mini-nacos server --port 1887$i --data-dir /tmp/c-n$i --node n$i --cluster "$M" \
+    --lease-ttl 2s --evict-after 4s --check-every 200ms --log-level info > /tmp/c-n$i.log 2>&1 &
+done
+sleep 3
+for i in 1 2 3; do ./bin/mini-nacos status --server 127.0.0.1:1887$i; echo; done
+```
+
+**预期**：恰有一个节点 `state: leader`，其余 `follower` 且 `leaderId` 指向它；三者 term 相同。
+
+### 5.2 Follower 写转发
+
+```bash
+# 记下 leader 端口 LP，挑一个 follower 端口 FP（下例假设 18872 是 follower）
+curl -s -X POST localhost:18872/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"svc","ip":"10.0.0.1","port":8080}'        # 预期 {"ok":true}（被代理到 Leader）
+sleep 1
+curl -s 'localhost:18873/v1/ns/instance/list?serviceName=svc'   # 任意第三节点可查（日志已复制）
+```
+
+### 5.3 kill Leader → 自动换主
+
+```bash
+LP=<当前 leader 端口>
+kill $(lsof -ti tcp:$LP -sTCP:LISTEN)
+sleep 3
+for i in 1 2 3; do ./bin/mini-nacos status --server 127.0.0.1:1887$i; echo; done
+# 预期：另一节点成为 leader（term +1）；对任意节点写请求恢复成功
+curl -s -X POST localhost:18871/v1/ns/instance -H 'Content-Type: application/json' \
+  -d '{"serviceName":"svc","ip":"10.0.0.9","port":9090}'         # 预期 {"ok":true}
+```
+
+### 5.4 旧 Leader 重启追平
+
+```bash
+# 用原 LP 端口与原 data-dir 重启该节点；等 3 秒
+./bin/mini-nacos status --server 127.0.0.1:$LP                   # 预期 state:follower
+curl -s "localhost:$LP/v1/cs/config?dataId=app.yaml" 2>/dev/null || true
+curl -s "localhost:$LP/v1/ns/instance/list?serviceName=svc"      # 预期能查到（日志已追平）
+```
+
+---
+
+## 6. 认证（--auth）
+
+```bash
+./bin/mini-nacos server --port 18884 --data-dir /tmp/authtest --auth --log-level info > /tmp/authtest.log 2>&1 &
+grep -o 'bootstrapToken[^,]*' /tmp/authtest.log    # 取一次性 token（形如 bootstrapToken":"ab12…）
+```
+
+| 步骤 | 命令 | 预期 |
+|---|---|---|
+| ① 无 token | `curl -s -o /dev/null -w '%{http_code}\n' localhost:18884/v1/ns/service/list` | `401` |
+| ② healthz 豁免 | 同上改路径 /healthz | `200` |
+| ③ 建 admin | `./bin/mini-nacos user init --server 127.0.0.1:18884 --bootstrap-token <token> --username admin --password secret123` | 成功 |
+| ④ token 复用 | 再执行一次 ③ | 401（bootstrap token 一次性） |
+| ⑤ 登录 | `curl -s -X POST localhost:18884/v1/auth/login -H 'Content-Type: application/json' -d '{"username":"admin","password":"secret123"}'` | 返回 `{"token":"…",…}` |
+| ⑥ admin 写 | `TOKEN=<上一步 token>；curl -s -o /dev/null -w '%{http_code}\n' -X POST localhost:18884/v1/ns/instance -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"serviceName":"s","ip":"10.0.0.1","port":8080}'` | `200` |
+| ⑦ 建 reader | `./bin/mini-nacos user create --server 127.0.0.1:18884 --token $TOKEN --username r1 --password secret123 --role reader` 后登录 r1 拿 RT | — |
+| ⑧ reader 读 | GET service/list 带 RT | `200` |
+| ⑨ reader 写 | ⑥ 换 RT | `403` |
+| ⑩ 错密码 | ⑤ 改 password=bad | `401` |
+
+> WS 鉴权走 `ws://…/ws?token=<JWT>` 查询参数；SDK 的 `WithToken` 选项尚未实现（见 design-m3 §10 备注），此项目前用 curl 验证：无 token 的 /ws 升级请求返回 401。
+
+---
+
+## 7. 灰度发布
+
+接第 5 节的集群或单机均可（下例单机 18848，无 auth）。
+
+```bash
+./bin/mini-nacos config publish --server 127.0.0.1:18848 --data-id gray.yaml --content 'v1'
+go run ./examples/subscriber --addr 127.0.0.1:18848 --data-id gray.yaml --service none-svc &
+```
+
+| 步骤 | 命令 | 预期 |
+|---|---|---|
+| ① 白名单不含本机 | `./bin/mini-nacos config beta --server 127.0.0.1:18848 --data-id gray.yaml --content 'beta9' --ips 10.9.9.9` | 订阅者收到 `len=2`（仍是正式版 v1） |
+| ② 白名单含本机 | 同上 `--ips 127.0.0.1` | 订阅者收到 `len=5`（beta9） |
+| ③ REST 全貌 | `curl -s 'localhost:18848/v1/cs/config?dataId=gray.yaml'` | content 为 v1，附带 gray 元信息（运维可见全貌） |
+| ④ 放弃 beta | `./bin/mini-nacos config beta-abandon --server 127.0.0.1:18848 --data-id gray.yaml` | 白名单订阅者推回 v1（len=2） |
+| ⑤ 再 beta + 转正 | beta（127.0.0.1）→ `config beta-release` | 全员收到新正式版 beta 内容 |
+
+---
+
+## 8. 进阶（可选）
+
+- **WAL 半写恢复**：kill -9 server 后向 `data/wal/*.log` 末尾追加半行 JSON 再启动 → 正常恢复且该行被截断（单测 `TestLogStore_TornTail` 覆盖；手动复现：`echo -n '{"index":99' >> data/wal/00000001.log`）。
+- **中部损坏拒启**：把日志第 2 行改坏（保留第 3 行完好）再启动 → 报 `middle corruption` 拒绝启动。
+- **快照与慢消费者**：触发条件分别是写入 1 万条与订阅者停读 256 帧，手动构造成本高，由 `TestRaft_Snapshot*` / `TestConn_SlowConsumer` 覆盖，此处不手测。
+
+## 9. 覆盖对照表
+
+| 功能 | 自动化 | 手动章节 |
+|---|---|---|
+| 注册/心跳/TTL/幂等 | naming 单测 + accept-m1 | §3.2 |
+| 配置 CRUD 与持久化 | configsvc/server 单测 + accept-m1 | §3.3 |
+| WS 推送/热更新/重连 | ws/sdk 单测 + accept-m2 | §4 |
+| 集群选主/转发/换主/追平 | raft 单测 + TestM3 全栈 + accept-m3 | §5 |
+| 认证与角色 | authsvc/server 单测 | §6 |
+| 灰度 | configsvc/ws 单测 + accept-m3 | §7 |
+| 存储边界 | storage 单测 | §8 |
+
+## 10. 常见问题
+
+| 现象 | 处置 |
+|---|---|
+| 端口被占 | `pkill -f "mini-nacos server"`；accept-m3 已内置预清 |
+| 集群一直无 leader | 检查三节点 `--cluster` 字符串完全一致、`--node` 在成员表内 |
+| 订阅者无输出 | 确认 server 日志无 error；`len=` 行需发布后才出现（订阅时配置可能为空） |
+| 忘记 token | `MININACOS_TOKEN` 环境变量与 `--token` 等价；重置用户表需清 data-dir（含 auth-secret） |
