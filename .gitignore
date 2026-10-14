@@ -1,7 +1,9 @@
 bin/
 data/
 *.log
-# 根目录下所有点开头的目录（.mimosa、.idea、.vscode 等；点开头的文件不受影响）
-/*..*/
+# 所有点开头的目录（.mimosa、.idea、.vscode、frontend/.vite 等，任意层级；点开头的文件不受影响）
+**/.*/
+# macOS 元数据
+.DS_Store
 # 前端依赖不入库；dist 构建产物随仓库提交（embed 进单二进制，保证 make build 开箱即得控制台）
 frontend/node_modules/
