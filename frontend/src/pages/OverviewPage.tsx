@@ -108,7 +108,7 @@ export function OverviewPage() {
       <h2 className="page-title">概览</h2>
       <ErrorBar error={errors} />
       <div className="card-grid">
-        <div className="card">
+        <div className="card card-hero">
           <div className="card-label">节点</div>
           <div className="card-value">{status?.nodeId ?? "-"}</div>
           <div className="card-meta">
@@ -152,10 +152,10 @@ export function OverviewPage() {
           <div className="card-label">命名空间</div>
           <div className="card-value">{formatNumber(nsCount)}</div>
         </div>
-        <div className="card">
+        <div className="card card-wide">
           <div className="card-label">HTTP 请求累计</div>
           <div className="card-value">{requestTotal === null ? "-" : formatNumber(requestTotal)}</div>
-          <div className="card-note">来源：/metrics mini_nacos_http_requests_total 求和</div>
+          <div className="card-note">来源：/metrics http_requests_total 求和</div>
         </div>
       </div>
     </div>

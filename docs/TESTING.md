@@ -353,7 +353,8 @@ open http://localhost:8848/
 | 鉴权联动 | `--auth` 启动：首次进入跳登录页；§6 的 admin 登录后各页正常；登出清 token |
 
 SPA 前端路由（如直接刷 `/services`）返回 index.html 由服务端回退保证（单测
-`TestConsoleStatic` 覆盖）。无 node 环境时 `make build` 得到占位页——属预期行为。
+`TestConsoleStatic` 覆盖）。控制台构建产物（frontend/dist）随仓库提交，`make build`
+开箱即得；改动前端后需 `make console && make build` 重新构建并提交。
 
 ```bash
 pkill -f "mini-nacos server"; sleep 1   # 本节结束清理

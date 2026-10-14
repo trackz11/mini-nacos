@@ -107,7 +107,8 @@ make accept-m3   # M3 验收：三节点选举→Follower 转发→kill Leader �
 ### Web 控制台（M5，只读）
 
 ```bash
-make console && make build      # 构建前端并 embed 进二进制（无 node 时 make build 为占位页）
+make build                      # dist 构建产物已随仓库提交，开箱即得控制台
+make console && make build      # 改了前端后才需要（npm ci && npm run build 后重新 embed）
 ./bin/mini-nacos server --port 8848 --data-dir ./data
 open http://localhost:8848/     # 概览 / 服务实例 / 配置与历史 / 订阅关系 / 命名空间
 ```
