@@ -1,0 +1,150 @@
+// Package mininacos 是 mini-nacos 的 Go 客户端门面：注册/自动心跳、服务订阅与
+// 客户端负载均衡、配置 Get/Listen 热更新（design-m2 §8.3）。
+// 只依赖公开 HTTP/WS 协议，不 import internal/**。
+package mininacos
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/zelinw/mini-nacos/sdk/session"
+	"github.com/zelinw/mini-nacos/sdk/transport"
+)
+
+// ContentEvent 配置变更事件。
+type ContentEvent = session.ContentEvent
+
+// Instance 服务实例（与服务端 REST DTO 同形）。
+type Instance = session.Instance
+
+// PickerStrategy Pick 的负载均衡策略。
+type PickerStrategy int
+
+const (
+	// PickerRoundRobin 平滑加权轮询（默认，nginx 风格 smooth WRR）。
+	PickerRoundRobin PickerStrategy = iota
+	// PickerRandom 加权随机。
+	PickerRandom
+)
+
+const (
+	// DefaultNamespace 未显式指定 namespace 时的缺省值。
+	DefaultNamespace = "public"
+	// DefaultHeartbeatInterval 注册后的心跳周期缺省值。
+	DefaultHeartbeatInterval = 5 * time.Second
+	// DefaultBackoffMin/Max WS 重连退避缺省区间。
+	DefaultBackoffMin = time.Second
+	DefaultBackoffMax = 30 * time.Second
+	// closeDeadline Close 时注销全部已注册实例的总时限。
+	closeDeadline = 500 * time.Millisecond
+)
+
+type options struct {
+	namespace  string
+	heartbeat  time.Duration
+	backoffMin time.Duration
+	backoffMax time.Duration
+	picker     PickerStrategy
+}
+
+// Option 定制 Client。
+type Option func(*options)
+
+// WithNamespace 设置缺省 namespace（各 API 未显式传参时使用）。
+func WithNamespace(ns string) Option {
+	return func(o *options) { o.namespace = ns }
+}
+
+// WithHeartbeatInterval 设置注册后的心跳周期。
+func WithHeartbeatInterval(d time.Duration) Option {
+	return func(o *options) { o.heartbeat = d }
+}
+
+// WithBackoff 设置 WS 重连退避区间。
+func WithBackoff(min, max time.Duration) Option {
+	return func(o *options) { o.backoffMin, o.backoffMax = min, max }
+}
+
+// WithPickerStrategy 设置 Subscribe 返回的 Picker 策略。
+func WithPickerStrategy(s PickerStrategy) Option {
+	return func(o *options) { o.picker = s }
+}
+
+// Client mini-nacos 客户端门面；持有一条 WS 会话与一个 HTTP 客户端。
+type Client struct {
+	opts   options
+	base   string
+	http   *http.Client
+	tp     transport.Transport
+	sess   *session.Session
+	cancel context.CancelFunc
+
+	naming *Naming
+	config *ConfigAPI
+
+	closeOnce sync.Once
+}
+
+// NewClient 连接 addr（如 "127.0.0.1:8848"）：建 WS transport + 会话并 Dial。
+// Dial 失败时返回错误、不泄漏资源。
+func NewClient(addr string, opts ...Option) (*Client, error) {
+	o := options{
+		namespace:  DefaultNamespace,
+		heartbeat:  DefaultHeartbeatInterval,
+		backoffMin: DefaultBackoffMin,
+		backoffMax: DefaultBackoffMax,
+		picker:     PickerRoundRobin,
+	}
+	for _, opt := range opts {
+		opt(&o)
+	}
+
+	cfg := transport.DefaultWSConfig(addr)
+	cfg.BackoffMin, cfg.BackoffMax = o.backoffMin, o.backoffMax
+	tp := transport.NewWS(cfg)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	// 会话先于 Dial 构造，保证 OnReconnect 不会错过任何一次重连。
+	sess := session.New(ctx, tp)
+	if err := tp.Dial(ctx); err != nil {
+		cancel()
+		return nil, fmt.Errorf("mininacos: dial ws %s: %w", addr, err)
+	}
+
+	c := &Client{
+		opts:   o,
+		base:   "http://" + addr,
+		http:   &http.Client{Timeout: 5 * time.Second},
+		tp:     tp,
+		sess:   sess,
+		cancel: cancel,
+	}
+	c.naming = &Naming{c: c, beats: make(map[beatKey]*beatLoop)}
+	c.config = &ConfigAPI{c: c}
+	return c, nil
+}
+
+// Naming 返回服务发现 API。
+func (c *Client) Naming() *Naming { return c.naming }
+
+// Config 返回配置中心 API。
+func (c *Client) Config() *ConfigAPI { return c.config }
+
+// Close 尽力注销全部已注册实例（总上限 500ms）、停心跳并关闭传输；幂等。
+func (c *Client) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		c.naming.stopAllHeartbeats()
+
+		dctx, dcancel := context.WithTimeout(context.Background(), closeDeadline)
+		defer dcancel()
+		c.naming.deregisterAll(dctx) // 尽力而为，注销失败不阻塞关闭
+
+		c.cancel() // 停会话接收循环
+		err = c.tp.Close()
+	})
+	return err
+}

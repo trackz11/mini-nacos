@@ -17,6 +17,9 @@ const (
 	CmdMarkUnhealthy CommandType = "MarkUnhealthy"
 	CmdMarkHealthy   CommandType = "MarkHealthy"
 	CmdEvict         CommandType = "Evict"
+	// M2：配置中心命令（design-m2 §4.1），由 configsvc 应用
+	CmdPublishConfig CommandType = "PublishConfig"
+	CmdDeleteConfig  CommandType = "DeleteConfig"
 )
 
 // Command 是写操作的唯一载体；Payload 用 RawMessage 保证嵌套 JSON 可读。

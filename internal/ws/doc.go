@@ -1,2 +1,2 @@
-// Package ws 提供 WebSocket 变更推送网关；M2 实现，当前为占位。
+// Package ws 实现 WebSocket 网关（design-m2 §6）。
 package ws

@@ -13,7 +13,7 @@ func Execute() error {
 	return NewRootCmd().Execute()
 }
 
-// NewRootCmd 组装根命令及其子命令（service/config/user 子命令随各自里程碑交付）。
+// NewRootCmd 组装根命令及其子命令（user 子命令随 M3 交付）。
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "mini-nacos",
@@ -21,6 +21,8 @@ func NewRootCmd() *cobra.Command {
 		Version:      Version,
 		SilenceUsage: true,
 	}
-	root.AddCommand(newServerCmd(), newVersionCmd())
+	// --server 供 CLI 子命令族（config/service）指定服务端地址
+	root.PersistentFlags().String("server", "127.0.0.1:8848", "server address used by CLI subcommands")
+	root.AddCommand(newServerCmd(), newVersionCmd(), newConfigCmd(), newServiceCmd())
 	return root
 }

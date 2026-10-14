@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zelinw/mini-nacos/internal/config"
+	"github.com/zelinw/mini-nacos/internal/configsvc"
 	"github.com/zelinw/mini-nacos/internal/consensus"
 	"github.com/zelinw/mini-nacos/internal/naming"
 )
@@ -24,15 +26,17 @@ func (f *fakeCons) Propose(_ context.Context, cmd consensus.Command) error { ret
 func (f *fakeCons) LeaderAddr() string                                     { return "fake" }
 func (f *fakeCons) Close() error                                           { return nil }
 
-func newTestServer(t *testing.T) (*httptest.Server, *naming.Service) {
+func newTestServer(t *testing.T) (*httptest.Server, *naming.Service, *configsvc.Service) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	hb := config.HeartbeatConfig{LeaseTTL: time.Hour, EvictAfter: time.Hour, CheckEvery: time.Hour}
 	svc := naming.New(hb, nil, log)
 	svc.BindConsensus(&fakeCons{sm: svc})
-	ts := httptest.NewServer(WithMiddleware(New(svc, "solo", log), log))
+	cfgSvc := configsvc.New(log)
+	cfgSvc.BindConsensus(&fakeCons{sm: cfgSvc})
+	ts := httptest.NewServer(WithMiddleware(New(svc, cfgSvc, "solo", nil, log), log))
 	t.Cleanup(ts.Close)
-	return ts, svc
+	return ts, svc, cfgSvc
 }
 
 func doJSON(t *testing.T, method, url string, body any) (*http.Response, string) {
@@ -60,7 +64,7 @@ func regBody(serviceName, ip string, port int) map[string]any {
 
 // TestHandler_Validation 表驱动覆盖 §8 校验规则，失败返回 400 且消息带字段名。
 func TestHandler_Validation(t *testing.T) {
-	ts, _ := newTestServer(t)
+	ts, _, _ := newTestServer(t)
 	valid := regBody("order-svc", "10.0.0.1", 8080)
 
 	cases := []struct {
@@ -103,7 +107,7 @@ func TestHandler_Validation(t *testing.T) {
 
 // TestHandler_RegisterListDeregister 注册→列表→心跳→注销全链路（§11 handler 用例）。
 func TestHandler_RegisterListDeregister(t *testing.T) {
-	ts, svc := newTestServer(t)
+	ts, svc, _ := newTestServer(t)
 
 	for _, port := range []int{8081, 8082, 8083} {
 		resp, raw := doJSON(t, http.MethodPost, ts.URL+"/v1/ns/instance", regBody("order-svc", "10.0.0.1", port))
@@ -156,7 +160,7 @@ func TestHandler_RegisterListDeregister(t *testing.T) {
 
 // TestHandler_ServiceList 服务列表与分页。
 func TestHandler_ServiceList(t *testing.T) {
-	ts, _ := newTestServer(t)
+	ts, _, _ := newTestServer(t)
 	for _, reg := range []map[string]any{
 		regBody("svc-a", "10.0.0.1", 8080),
 		regBody("svc-b", "10.0.0.2", 8080),
@@ -175,4 +179,74 @@ func TestHandler_ServiceList(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(raw), &sr))
 	require.Equal(t, 2, sr.Count)
 	require.Equal(t, []string{"svc-b"}, sr.Services)
+}
+
+// TestMiddleware_RecoversFromPanic recover 中间件把 handler panic 兜底为 500，
+// 而不是让连接裸断（§8 中间件链）。
+func TestMiddleware_RecoversFromPanic(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	boom := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { panic("boom") })
+	ts := httptest.NewServer(WithMiddleware(boom, log))
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	var e errorResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&e))
+	require.Equal(t, http.StatusInternalServerError, e.Code)
+}
+
+// TestConfigEndpoints 配置 CRUD 全链路与校验（design-m2 §7）。
+func TestConfigEndpoints(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	pub := func(body map[string]any) *http.Response {
+		resp, _ := doJSON(t, http.MethodPost, ts.URL+"/v1/cs/config", body)
+		return resp
+	}
+
+	// 发布与查询（缺省 namespace/group 补齐）
+	resp := pub(map[string]any{"dataId": "app.yaml", "content": "replicas: 1", "format": "yaml"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, raw := doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config?dataId=app.yaml", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var cfg configsvc.Config
+	require.NoError(t, json.Unmarshal([]byte(raw), &cfg))
+	require.Equal(t, "replicas: 1", cfg.Content)
+	require.Equal(t, "yaml", cfg.Format)
+	require.Equal(t, "public", cfg.Namespace)
+	require.Equal(t, "DEFAULT_GROUP", cfg.Group)
+	require.NotEmpty(t, cfg.Digest)
+
+	// 同内容重复发布幂等；更新后内容变化
+	require.Equal(t, http.StatusOK, pub(map[string]any{"dataId": "app.yaml", "content": "replicas: 1"}).StatusCode)
+	require.Equal(t, http.StatusOK, pub(map[string]any{"dataId": "app.yaml", "content": "replicas: 2"}).StatusCode)
+	_, raw = doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config?dataId=app.yaml", nil)
+	require.NoError(t, json.Unmarshal([]byte(raw), &cfg))
+	require.Equal(t, "replicas: 2", cfg.Content)
+
+	// 列表
+	resp, raw = doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config/list", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var lr configListResponse
+	require.NoError(t, json.Unmarshal([]byte(raw), &lr))
+	require.Equal(t, 1, lr.Count)
+	require.Equal(t, "app.yaml", lr.Items[0].DataID)
+
+	// 删除与 404
+	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/v1/cs/config?dataId=app.yaml", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodGet, ts.URL+"/v1/cs/config?dataId=app.yaml", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/v1/cs/config?dataId=app.yaml", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	// 校验：非法 dataId / 超大内容 / 非法 format
+	require.Equal(t, http.StatusBadRequest, pub(map[string]any{"dataId": "bad id!", "content": "x"}).StatusCode)
+	require.Equal(t, http.StatusBadRequest,
+		pub(map[string]any{"dataId": "ok.yaml", "content": strings.Repeat("a", 256<<10+1)}).StatusCode)
+	require.Equal(t, http.StatusBadRequest,
+		pub(map[string]any{"dataId": "ok.yaml", "content": "x", "format": "xml"}).StatusCode)
 }

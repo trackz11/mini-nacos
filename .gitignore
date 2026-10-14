@@ -1,3 +1,5 @@
 bin/
 data/
 *.log
+# 根目录下所有点开头的目录（.mimosa、.idea、.vscode 等；点开头的文件不受影响）
+/*.*/

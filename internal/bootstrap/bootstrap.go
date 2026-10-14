@@ -1,6 +1,6 @@
-// Package bootstrap 是装配根：依赖组装、启动恢复与优雅退出（规格 §9）。
-// 装配顺序 OpenWAL → naming → standalone（构造即恢复）→ BindConsensus → 巡检 → HTTP；
-// 退出按逆序：http.Shutdown → naming.Close → cons.Close（内部关闭 WAL）。
+// Package bootstrap 是装配根：依赖组装、启动恢复与优雅退出（design-m1 §9、design-m2 §3）。
+// 装配顺序 OpenWAL → naming/configsvc → Router → standalone（构造即恢复）→ BindConsensus
+// → 巡检 → WS 网关 → HTTP；退出逆序：Gateway → http.Shutdown → naming → consensus/WAL。
 package bootstrap
 
 import (
@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/zelinw/mini-nacos/internal/config"
+	"github.com/zelinw/mini-nacos/internal/configsvc"
 	"github.com/zelinw/mini-nacos/internal/consensus"
 	"github.com/zelinw/mini-nacos/internal/consensus/standalone"
 	"github.com/zelinw/mini-nacos/internal/naming"
 	"github.com/zelinw/mini-nacos/internal/server"
 	"github.com/zelinw/mini-nacos/internal/storage"
+	"github.com/zelinw/mini-nacos/internal/ws"
 )
 
 // shutdownTimeout 优雅退出上限；超时强制返回，避免进程吊死。
@@ -27,7 +29,9 @@ const shutdownTimeout = 10 * time.Second
 // app 持有全部组件；buildApp 失败与 Run 退出都经 close 逆序回收。
 type app struct {
 	logger *slog.Logger
+	gw     *ws.Gateway
 	svc    *naming.Service
+	cfgSvc *configsvc.Service
 	cons   consensus.Consensus
 	srv    *http.Server
 }
@@ -39,22 +43,40 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 	if err != nil {
 		return nil, fmt.Errorf("open wal: %w", err)
 	}
+
 	svc := naming.New(cfg.Heartbeat, nil, logger)
-	cons, err := standalone.New(cfg.NodeID, wal, svc) // 构造即恢复：WAL 重放
+	cfgSvc := configsvc.New(logger)
+
+	// 一条 WAL 挂两个状态机：Router 按命令类型分发（design-m2 §4.2）
+	router := consensus.NewRouter()
+	for _, ct := range []consensus.CommandType{
+		consensus.CmdRegister, consensus.CmdDeregister,
+		consensus.CmdMarkUnhealthy, consensus.CmdMarkHealthy, consensus.CmdEvict,
+	} {
+		router.Register(ct, svc)
+	}
+	router.Register(consensus.CmdPublishConfig, cfgSvc)
+	router.Register(consensus.CmdDeleteConfig, cfgSvc)
+
+	cons, err := standalone.New(cfg.NodeID, wal, router) // 构造即恢复：WAL 重放
 	if err != nil {
 		_ = wal.Close()
 		return nil, fmt.Errorf("recover from wal: %w", err)
 	}
 	svc.BindConsensus(cons)
+	cfgSvc.BindConsensus(cons)
 	svc.Start(ctx)
 
+	gw := ws.New(cfgSvc, svc, logger)
 	a := &app{
 		logger: logger,
+		gw:     gw,
 		svc:    svc,
+		cfgSvc: cfgSvc,
 		cons:   cons,
 		srv: &http.Server{
 			Addr:              fmt.Sprintf(":%d", cfg.Port),
-			Handler:           server.WithMiddleware(server.New(svc, cfg.NodeID, logger), logger),
+			Handler:           server.WithMiddleware(server.New(svc, cfgSvc, cfg.NodeID, gw.Handler(), logger), logger),
 			ReadHeaderTimeout: 5 * time.Second,
 		},
 	}
@@ -62,6 +84,9 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 }
 
 func (a *app) close() {
+	if a.gw != nil {
+		a.gw.Close() // 先断推送连接，避免退出期写半截
+	}
 	if a.srv != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()

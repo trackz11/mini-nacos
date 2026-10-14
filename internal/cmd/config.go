@@ -1,0 +1,162 @@
+package cmd
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+
+	"github.com/spf13/cobra"
+)
+
+func newConfigCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "config",
+		Short: "Manage configs on the server",
+	}
+	cmd.AddCommand(newConfigPublishCmd(), newConfigGetCmd(), newConfigDeleteCmd(), newConfigListCmd())
+	return cmd
+}
+
+func configFlags(cmd *cobra.Command) {
+	cmd.Flags().String("namespace", "public", "config namespace")
+	cmd.Flags().String("group", "DEFAULT_GROUP", "config group")
+	cmd.Flags().String("data-id", "", "config data id (required)")
+}
+
+func requireDataID(cmd *cobra.Command) (string, error) {
+	id, _ := cmd.Flags().GetString("data-id")
+	if id == "" {
+		return "", fmt.Errorf("--data-id is required")
+	}
+	return id, nil
+}
+
+func newConfigPublishCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "publish",
+		Short: "Publish a config (create or update)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dataID, err := requireDataID(cmd)
+			if err != nil {
+				return err
+			}
+			ns, _ := cmd.Flags().GetString("namespace")
+			group, _ := cmd.Flags().GetString("group")
+			format, _ := cmd.Flags().GetString("format")
+			content, _ := cmd.Flags().GetString("content")
+			if file, _ := cmd.Flags().GetString("file"); file != "" {
+				b, err := os.ReadFile(file)
+				if err != nil {
+					return err
+				}
+				content = string(b)
+			}
+			if content == "" {
+				return fmt.Errorf("provide --content or --file")
+			}
+			cl := newAPIClient(cmd)
+			body := map[string]string{
+				"namespace": ns, "group": group, "dataId": dataID,
+				"content": content, "format": format,
+			}
+			if err := cl.doJSON("POST", "/v1/cs/config", body, nil); err != nil {
+				return err
+			}
+			fmt.Printf("published %s#%s#%s\n", ns, group, dataID)
+			return nil
+		},
+	}
+	configFlags(cmd)
+	cmd.Flags().String("content", "", "config content (mutually exclusive with --file)")
+	cmd.Flags().String("file", "", "read content from file")
+	cmd.Flags().String("format", "text", "content format: text|yaml|json|properties")
+	return cmd
+}
+
+func newConfigGetCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "get",
+		Short: "Get a config",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dataID, err := requireDataID(cmd)
+			if err != nil {
+				return err
+			}
+			ns, _ := cmd.Flags().GetString("namespace")
+			group, _ := cmd.Flags().GetString("group")
+			cl := newAPIClient(cmd)
+			var cfg struct {
+				Content string `json:"content"`
+				Digest  string `json:"digest"`
+				Format  string `json:"format"`
+			}
+			q := url.Values{"namespace": {ns}, "group": {group}, "dataId": {dataID}}
+			if err := cl.get("/v1/cs/config", q, &cfg); err != nil {
+				return err
+			}
+			fmt.Print(cfg.Content)
+			return nil
+		},
+	}
+	configFlags(cmd)
+	return cmd
+}
+
+func newConfigDeleteCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "delete",
+		Short: "Delete a config",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dataID, err := requireDataID(cmd)
+			if err != nil {
+				return err
+			}
+			ns, _ := cmd.Flags().GetString("namespace")
+			group, _ := cmd.Flags().GetString("group")
+			cl := newAPIClient(cmd)
+			q := url.Values{"namespace": {ns}, "group": {group}, "dataId": {dataID}}
+			if err := cl.doJSON("DELETE", "/v1/cs/config?"+q.Encode(), nil, nil); err != nil {
+				return err
+			}
+			fmt.Printf("deleted %s#%s#%s\n", ns, group, dataID)
+			return nil
+		},
+	}
+	configFlags(cmd)
+	return cmd
+}
+
+func newConfigListCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List configs",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ns, _ := cmd.Flags().GetString("namespace")
+			cl := newAPIClient(cmd)
+			var out struct {
+				Count int `json:"count"`
+				Items []struct {
+					Namespace string `json:"namespace"`
+					Group     string `json:"group"`
+					DataID    string `json:"dataId"`
+					Digest    string `json:"digest"`
+				} `json:"items"`
+			}
+			q := url.Values{"namespace": {ns}}
+			if err := cl.get("/v1/cs/config/list", q, &out); err != nil {
+				return err
+			}
+			for _, it := range out.Items {
+				short := it.Digest
+				if len(short) > 12 {
+					short = short[:12]
+				}
+				fmt.Printf("%s#%s#%s  digest=%s\n", it.Namespace, it.Group, it.DataID, short)
+			}
+			fmt.Printf("total %d\n", out.Count)
+			return nil
+		},
+	}
+	cmd.Flags().String("namespace", "public", "config namespace")
+	return cmd
+}

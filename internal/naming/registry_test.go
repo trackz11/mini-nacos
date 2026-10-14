@@ -190,19 +190,26 @@ func TestChangeEvent_SortedAndSuppressed(t *testing.T) {
 	require.Equal(t, []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"},
 		[]string{last.Instances[0].IP, last.Instances[1].IP, last.Instances[2].IP})
 
-	// 重放期间：Apply 照常生效，但事件不发布
+	// 重放期间：Apply 照常生效，但事件不发布。用独立服务名做哨兵——
+	// 重放前的旧事件经各自 goroutine 送达、顺序无保证，可能滞后到达，不能当作泄漏证据。
 	svc.BeginReplay()
-	require.NoError(t, svc.Register(context.Background(), RegisterInput{Namespace: "public", ServiceName: "svc", IP: "10.0.0.9", Port: 8080, Weight: 1}))
+	require.NoError(t, svc.Register(context.Background(), RegisterInput{Namespace: "public", ServiceName: "quiet-svc", IP: "10.0.0.9", Port: 8080, Weight: 1}))
 	svc.EndReplay()
-	_, err := svc.ListInstances("public", "svc", false)
-	require.NoError(t, err)
-	require.Len(t, res(t, svc).Instances, 4)
+	require.Len(t, res(t, svc).Instances, 3, "svc unchanged; replayed register goes to quiet-svc")
 
-	select {
-	case ev := <-events:
-		t.Fatalf("event should be suppressed during replay, got %+v", ev)
-	case <-time.After(150 * time.Millisecond):
+	deadline := time.After(300 * time.Millisecond)
+	for done := false; !done; {
+		select {
+		case ev := <-events:
+			require.NotEqual(t, "quiet-svc", ev.ServiceName, "replay-phase event must be suppressed")
+		case <-deadline:
+			done = true
+		}
 	}
+
+	q, err := svc.ListInstances("public", "quiet-svc", false)
+	require.NoError(t, err)
+	require.Len(t, q.Instances, 1)
 }
 
 func res(t *testing.T, svc *Service) ListResult {
