@@ -115,6 +115,27 @@ _ = client.Config().Listen("public", "DEFAULT_GROUP", "app.yaml", func(e mininac
 })
 ```
 
+### Java SDK（`sdk/java`，Maven 工程 `io.github.zelinw:mini-nacos-client`）
+
+功能与 Go SDK 对齐（一条 WS 多路复用 / 断线重连重放 / 容灾快照 / TLS / 多地址），
+支持 Spring Boot 自动装配与纯 Spring 注解装配。四种接入方式的可运行示例：
+
+```bash
+make install-java   # 先把 SDK 装进本地 Maven 仓库（sdk/java）
+
+cd examples/java
+mvn -q exec:java -Dexec.args="--duration 30"                                                       # ① 纯 Java：完整交互面
+mvn -q exec:java -Dexec.mainClass=…examples.configholder.ConfigHolderExample -Dexec.args="--duration 30"  # ② 纯 Java：全局配置热更新（copy-on-write）
+mvn -q exec:java -Dexec.mainClass=…examples.springboot.SpringBootDemoApplication -Dexec.args="--duration 30"  # ③ Spring Boot 自动装配
+mvn -q exec:java -Dexec.mainClass=…examples.springplain.PlainSpringExample -Dexec.args="--duration 30"    # ④ 纯 Spring @EnableMiniNacos
+```
+
+```java
+// Spring Boot：application.yml 配 mininacos.server-addr 后直接注入
+@Service
+class MyService(MyConfig cfg) { /* 构造器注入 ConfigService / NamingService */ }
+```
+
 ## 测试与验收
 
 ```bash

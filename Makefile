@@ -9,6 +9,18 @@ console:
 test:
 	go test ./... -race -count=1
 
+# Java SDK（sdk/java，独立 Maven 工程）：全量单测，离线可跑（内置假 WS/REST 服务端）
+test-java:
+	cd sdk/java && mvn -q test
+
+# Java SDK 装进本地 Maven 仓库（examples/java 的依赖；示例接入前先跑这个）
+install-java:
+	cd sdk/java && mvn -q install -DskipTests
+
+# Java 接入示例（examples/java）：四种接入方式（纯 Java ×2 / Spring Boot / 纯 Spring）
+examples-java: install-java
+	cd examples/java && mvn -q compile
+
 lint:
 	golangci-lint run
 
@@ -21,4 +33,4 @@ accept-m2: build
 accept-m3: build
 	./scripts/accept-m3.sh
 
-.PHONY: build console test lint accept-m1 accept-m2 accept-m3
+.PHONY: build console test test-java install-java examples-java lint accept-m1 accept-m2 accept-m3

@@ -1,0 +1,11 @@
+# Boot 自动装配按 mininacos.* 前缀构造 MiniNacosClient，均可被命令行覆盖：
+#   mvn exec:java -Dexec.mainClass=...springboot.SpringBootDemoApplication \
+#     -Dexec.args="--mininacos.server-addr=10.0.0.1:8848 --duration 30"
+mininacos:
+  server-addr: 127.0.0.1:8848
+  namespace: public
+  # failover-cache-dir: /tmp/mininacos-failover   # 可选：开启本地容灾快照
+  # 下面是示例自用的时长项（SDK 装配忽略未知字段）：duration 到点自动退出，
+  # 也可用 --duration N 或 -Dmininacos.example.duration=N 覆盖
+  example:
+    duration: 30
