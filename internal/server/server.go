@@ -112,6 +112,7 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("POST /v1/cs/config/beta/release", cs.handleBetaRelease)
 	mux.HandleFunc("POST /v1/cs/config/beta/abandon", cs.handleBetaAbandon)
 	mux.HandleFunc("POST /v1/auth/login", au.handleLogin)
+	mux.HandleFunc("POST /v1/auth/token/revoke", au.handleTokenRevoke)
 	mux.HandleFunc("POST /v1/auth/user", au.handleUserUpsert)
 	mux.HandleFunc("DELETE /v1/auth/user", au.handleUserDelete)
 	mux.HandleFunc("GET /v1/auth/user/list", au.handleUserList)
@@ -1038,6 +1039,37 @@ type userUpsertRequest struct {
 	Namespaces []string `json:"namespaces"`
 }
 
+type tokenRevokeRequest struct {
+	Token string `json:"token"`
+}
+
+// handleTokenRevoke 吊销单个 JWT（M8，design-m8 §2.3）：本人可吊销自己的，admin
+// 可吊销任何人的；目标 token 仅要求签名可验（已过期/已吊销亦幂等成功）。
+func (au *authAPI) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {
+	if au.svc == nil {
+		writeError(w, http.StatusNotImplemented, "auth disabled")
+		return
+	}
+	id, ok := IdentityFrom(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var req tokenRevokeRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Token == "" {
+		writeError(w, http.StatusBadRequest, "token is required")
+		return
+	}
+	if err := au.svc.RevokeToken(r.Context(), id, req.Token); err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeOK(w)
+}
+
 func (au *authAPI) handleUserUpsert(w http.ResponseWriter, r *http.Request) {
 	if au.svc == nil {
 		writeError(w, http.StatusNotImplemented, "auth disabled")
@@ -1412,8 +1444,14 @@ func writeAPIError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, configsvc.ErrNoGray),
 		errors.Is(err, configsvc.ErrInvalidRollbackTarget),
-		errors.Is(err, nssvc.ErrImplicitNamespace):
+		errors.Is(err, nssvc.ErrImplicitNamespace),
+		errors.Is(err, authsvc.ErrTokenExpired):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, authsvc.ErrInvalidToken),
+		errors.Is(err, authsvc.ErrTokenRevoked):
+		writeError(w, http.StatusUnauthorized, err.Error())
+	case errors.Is(err, authsvc.ErrForbidden):
+		writeError(w, http.StatusForbidden, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal error")
 	}

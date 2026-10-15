@@ -31,6 +31,9 @@ type ContentEvent struct {
 	DataID    string
 	Content   string
 	Digest    string
+	// FromCache true 表示内容来自本地容灾快照（最后已知值）而非服务端在线推送
+	// （design-m8 §1.3），应用可据此区分降级兜底与真实变更。
+	FromCache bool
 }
 
 // Instance 与服务端 REST /v1/ns/instance/list 的实例 DTO 完全同形（§6.1）。
@@ -64,12 +67,14 @@ type serviceSub struct {
 
 // Session 传输之上的会话层：维护订阅表，消费推送帧，分发回调，重连后重放订阅。
 type Session struct {
-	tp transport.Transport
+	tp    transport.Transport
+	cache CacheStore // 容灾快照存取；nil = 未开启内容缓存（design-m8 §1.3）
 
 	mu           sync.Mutex
 	configSubs   map[dataKey]*configSub
 	serviceSubs  map[serviceKey]*serviceSub
 	serviceCache map[serviceKey][]Instance // 最近一次推送的实例快照（整体替换）
+	contentCache map[dataKey]CachedConfig  // 容灾内容缓存：播种值 + 最近推送内容（仅 cache != nil 时维护）
 	seq          uint64
 
 	ctx    context.Context
@@ -78,15 +83,27 @@ type Session struct {
 
 // New 构造会话并启动接收循环；重连成功时自动重放全部订阅。
 // 先接 OnReconnect 再 Dial 由调用方保证时序，避免错过首次重连。
-func New(ctx context.Context, tp transport.Transport) *Session {
+// 传入 WithCacheStore 时加载快照播种，订阅立即以最后已知值触发回调（design-m8 §1）。
+func New(ctx context.Context, tp transport.Transport, opts ...Option) *Session {
+	var o sessionOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &Session{
 		tp:           tp,
+		cache:        o.cache,
 		configSubs:   make(map[dataKey]*configSub),
 		serviceSubs:  make(map[serviceKey]*serviceSub),
 		serviceCache: make(map[serviceKey][]Instance),
 		ctx:          ctx,
 		cancel:       cancel,
+	}
+	if s.cache != nil {
+		s.contentCache = make(map[dataKey]CachedConfig)
+		if snap, ok := s.cache.Load(); ok { // 播种；损坏/缺失由实现记日志返回 false
+			s.seedSnapshot(snap)
+		}
 	}
 	tp.OnReconnect(s.replayAll)
 	go s.run()
@@ -121,16 +138,31 @@ func (s *Session) dispatch(m transport.Message) {
 
 // SubscribeConfig 登记配置订阅并发送 config.subscribe；localDigest 为本地已知指纹。
 // 重复订阅同一 dataId：替换回调并重放订阅帧。
+// 容灾播种命中（contentCache 有该 dataId 且调用方无本地已知值）时：先以快照
+// digest 作为本地已知值并立即触发一次 FromCache 回调，再照常发送订阅帧——
+// 服务端在线时会做 digest 差异补推，值相同则无重复回调（design-m8 §1.2）。
 func (s *Session) SubscribeConfig(ns, group, dataID, localDigest string, cb func(ContentEvent)) error {
 	if group == "" {
 		group = DefaultGroup
 	}
 	key := dataKey{ns, group, dataID}
 	s.mu.Lock()
+	var cached *ContentEvent
+	if c, ok := s.contentCache[key]; ok && localDigest == "" {
+		localDigest = c.Digest
+		cached = &ContentEvent{
+			Namespace: ns, Group: group, DataID: dataID,
+			Content: c.Content, Digest: c.Digest, FromCache: true,
+		}
+	}
 	s.configSubs[key] = &configSub{digest: localDigest, cb: cb}
 	seq := s.nextSeqLocked()
 	s.mu.Unlock()
-	return s.tp.Send(transport.Message{
+
+	if cached != nil && cb != nil {
+		cb(*cached) // 回调在锁外执行
+	}
+	return s.sendSubscribe(transport.Message{
 		Type: frameConfigSubscribe,
 		Seq:  seq,
 		Data: mustJSON(configSubscribeData{
@@ -147,6 +179,7 @@ func (s *Session) UnsubscribeConfig(ns, group, dataID string) error {
 	key := dataKey{ns, group, dataID}
 	s.mu.Lock()
 	delete(s.configSubs, key)
+	delete(s.contentCache, key) // 同步移除容灾内容缓存（nil map 时为空操作）
 	seq := s.nextSeqLocked()
 	s.mu.Unlock()
 	return s.tp.Send(transport.Message{
@@ -157,13 +190,24 @@ func (s *Session) UnsubscribeConfig(ns, group, dataID string) error {
 }
 
 // SubscribeService 登记服务订阅并发送 service.subscribe；重复订阅替换回调并重放。
+// 容灾播种命中时先以快照中的最后已知实例列表触发一次回调再发送订阅帧（§1.2）。
 func (s *Session) SubscribeService(ns, serviceName string, cb func([]Instance)) error {
 	key := serviceKey{ns, serviceName}
 	s.mu.Lock()
+	var cached []Instance
+	if s.cache != nil { // serviceCache 常态也在维护，播种回调仅在容灾开启时触发
+		cached = s.serviceCache[key]
+	}
 	s.serviceSubs[key] = &serviceSub{cb: cb}
 	seq := s.nextSeqLocked()
 	s.mu.Unlock()
-	return s.tp.Send(transport.Message{
+
+	if cached != nil && cb != nil {
+		list := make([]Instance, len(cached)) // 拷贝，避免回调方改写内部缓存
+		copy(list, cached)
+		cb(list) // 回调在锁外执行
+	}
+	return s.sendSubscribe(transport.Message{
 		Type: frameServiceSubscribe,
 		Seq:  seq,
 		Data: mustJSON(serviceSubscribeData{Namespace: ns, ServiceName: serviceName}),
@@ -243,6 +287,12 @@ func (s *Session) onConfigPush(m transport.Message) {
 				Namespace: d.Namespace, Group: d.Group, DataID: d.DataID,
 				Content: d.Content, Digest: d.Digest,
 			}
+			if s.cache != nil { // 容灾开启：额外缓存全量内容（默认只存 digest，省内存不变）
+				s.contentCache[key] = CachedConfig{
+					Namespace: d.Namespace, Group: d.Group, DataID: d.DataID,
+					Digest: d.Digest, Content: d.Content,
+				}
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -250,6 +300,7 @@ func (s *Session) onConfigPush(m transport.Message) {
 	if cb != nil {
 		cb(ev) // 回调在锁外执行
 	}
+	s.persistCache() // 容灾开启时落盘最新快照（实现内防抖）
 	s.ack(m.Seq)
 }
 
@@ -276,6 +327,7 @@ func (s *Session) onServicePush(m transport.Message) {
 	if cb != nil {
 		cb(insts)
 	}
+	s.persistCache() // 容灾开启时落盘最新快照（实现内防抖）
 }
 
 // ack 对 push 回确认帧：data 为 {"seq":<push 的 seq>}（本期仅统计，不重试）。

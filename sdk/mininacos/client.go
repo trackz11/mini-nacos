@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -44,14 +45,15 @@ const (
 )
 
 type options struct {
-	namespace  string
-	heartbeat  time.Duration
-	backoffMin time.Duration
-	backoffMax time.Duration
-	picker     PickerStrategy
-	token      string
-	backups    []string
-	tlsCfg     *tls.Config
+	namespace   string
+	heartbeat   time.Duration
+	backoffMin  time.Duration
+	backoffMax  time.Duration
+	picker      PickerStrategy
+	token       string
+	backups     []string
+	tlsCfg      *tls.Config
+	failoverDir string
 }
 
 // Option 定制 Client。
@@ -97,12 +99,13 @@ func WithTLSClient(cfg *tls.Config) Option {
 
 // Client mini-nacos 客户端门面；持有一条 WS 会话与一个 HTTP 客户端。
 type Client struct {
-	opts   options
-	pick   *transport.Servers
-	http   *http.Client
-	tp     transport.Transport
-	sess   *session.Session
-	cancel context.CancelFunc
+	opts     options
+	pick     *transport.Servers
+	http     *http.Client
+	tp       transport.Transport
+	sess     *session.Session
+	failover *fileCacheStore // 容灾快照存取；nil = 未开启（design-m8 §1）
+	cancel   context.CancelFunc
 
 	naming *Naming
 	config *ConfigAPI
@@ -111,7 +114,8 @@ type Client struct {
 }
 
 // NewClient 连接 addr（如 "127.0.0.1:8848"）：建 WS transport + 会话并 Dial。
-// Dial 失败时返回错误、不泄漏资源。
+// Dial 失败时返回错误、不泄漏资源；开启 WithFailoverCache 时改为降级启动——
+// 记录日志并返回可用快照兜底的客户端，transport 后台退避重连（design-m8 §1.2）。
 func NewClient(addr string, opts ...Option) (*Client, error) {
 	o := options{
 		namespace:  DefaultNamespace,
@@ -130,6 +134,14 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 	cfg.Servers = pick
 	cfg.Token = o.token
 	cfg.TLSClientConfig = o.tlsCfg
+
+	var failover *fileCacheStore
+	var sessOpts []session.Option
+	if o.failoverDir != "" { // 空串视为未开启
+		failover = newFileCacheStore(o.failoverDir)
+		sessOpts = append(sessOpts, session.WithCacheStore(failover))
+		cfg.RetryForever = true
+	}
 	tp := transport.NewWS(cfg)
 
 	httpClient := &http.Client{Timeout: 5 * time.Second}
@@ -139,19 +151,25 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	// 会话先于 Dial 构造，保证 OnReconnect 不会错过任何一次重连。
-	sess := session.New(ctx, tp)
+	sess := session.New(ctx, tp, sessOpts...)
 	if err := tp.Dial(ctx); err != nil {
-		cancel()
-		return nil, fmt.Errorf("mininacos: dial ws %s: %w", addr, err)
+		if failover == nil {
+			cancel()
+			return nil, fmt.Errorf("mininacos: dial ws %s: %w", addr, err)
+		}
+		// 降级启动：订阅可先用快照最后已知值，首连由 retryLoop 后台退避重试，
+		// 成功后 OnReconnect 重放订阅、digest 差异补推自动追平（design-m8 §1.2）。
+		log.Printf("mininacos: dial ws %s failed, start degraded with failover cache: %v", addr, err)
 	}
 
 	c := &Client{
-		opts:   o,
-		pick:   pick,
-		http:   httpClient,
-		tp:     tp,
-		sess:   sess,
-		cancel: cancel,
+		opts:     o,
+		pick:     pick,
+		http:     httpClient,
+		tp:       tp,
+		sess:     sess,
+		failover: failover,
+		cancel:   cancel,
 	}
 	c.naming = &Naming{c: c, beats: make(map[beatKey]*beatLoop)}
 	c.config = &ConfigAPI{c: c}
@@ -176,6 +194,9 @@ func (c *Client) Close() error {
 
 		c.cancel() // 停会话接收循环
 		err = c.tp.Close()
+		if c.failover != nil {
+			c.failover.Close() // 落盘防抖窗口内未写的最后变更
+		}
 	})
 	return err
 }

@@ -11,6 +11,7 @@ Go 实现的简易 Nacos：服务注册中心 + 配置中心。
 - [x] M5 命名空间管理 + 订阅关系查询 + 配置导入导出 + 只读 Web 控制台（Vite+React+TS，embed 进单二进制）
 - [x] M6 服务级元数据（protectThreshold 防雪崩）+ 权重热调 + 持久实例/服务端 TCP·HTTP 探测
 - [x] M7 TLS / 请求级 Trace / 每 IP 限流——三者均为契约化可替换（tlsconf.Source、tracing.Tracer、ratelimit.Limiter）
+- [x] M8 JWT 主动吊销（jti 黑名单 + 删除用户即失效水位）+ SDK 本地容灾快照（服务端全挂时的最后已知值兜底）
 
 ## 快速开始
 
@@ -33,12 +34,16 @@ mini-nacos status --server 127.0.0.1:18871   # state/term/commitIndex/leader
 ```bash
 # 首次启动（用户表为空）日志会打印一次性 bootstrap token；用它创建首个 admin：
 mini-nacos user init --server 127.0.0.1:8848 --bootstrap-token <日志里的token> \
-  --username admin --password secret123
+  --username admin --password <你的口令>
 # 登录换 JWT（curl -X POST /v1/auth/login），此后 CLI 用 --token 或 MININACOS_TOKEN：
 
 mini-nacos config beta --server 127.0.0.1:8848 --token <jwt> \
   --data-id app.yaml --content 'replicas: 9' --ips 10.1.1.1,10.1.1.2   # 灰度：白名单 IP 先收到
 mini-nacos config beta-release --server 127.0.0.1:8848 --token <jwt> --data-id app.yaml  # 转正
+
+# M8 token 吊销：本人自吊销 / admin 吊销任意；删除用户即吊销其全部存量 token
+curl -X POST localhost:8848/v1/auth/token/revoke -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"token":"<目标JWT>"}'
 ```
 
 ### 服务注册发现（REST）

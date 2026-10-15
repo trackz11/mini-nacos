@@ -9,6 +9,7 @@
 | v1.2 | 2026-10-15 | zelin | M5 增量：命名空间管理、订阅查询、配置导入导出（§9）、Web 控制台（§9.4） |
 | v1.3 | 2026-10-15 | zelin | M6 增量：服务级元数据/防雪崩、权重热调、持久实例服务端探测（§10） |
 | v1.4 | 2026-10-15 | zelin | M7 增量：TLS（dev 自签/文件证书）、请求级 trace、每 IP 限流（§11） |
+| v1.5 | 2026-10-15 | zelin | M8 增量：JWT 主动吊销（黑名单+用户水位）、SDK 本地容灾快照（§12） |
 
 ---
 
@@ -44,7 +45,7 @@ make test
 | raft | 选举、复制提交、Follower 重定向、kill Leader 重选、日志冲突回退、快照恢复、落后节点 InstallSnapshot 追平、ReadIndex 确认与拒绝 |
 | naming | Apply 幂等矩阵、TTL 时序、Beat 复活、事件排序与重放抑制、接管宽限、服务元数据/权重热调/防雪崩、持久实例与探测器翻转 |
 | configsvc | 发布/同内容 no-op/删除幂等、灰度三命令、快照导出恢复、历史记录与回滚、快照 v2 往返 |
-| authsvc | 登录/JWT 过期与篡改、权限矩阵、bootstrap token 一次性、恢复、命名空间引用查询 |
+| authsvc | 登录/JWT 过期与篡改、权限矩阵、bootstrap token 一次性、恢复、命名空间引用查询、token 吊销（黑名单/删除水位/快照 v2） |
 | nssvc | 命名空间 CRUD 幂等矩阵、隐式 public 保护、快照往返 |
 | server | 校验表、认证 401/403、Follower 转发与 503、/metrics 输出、线性一致读头标注、命名空间/订阅/导入导出/控制台静态回退 |
 | ws | 订阅差异推送、服务推送、慢消费者断开、灰度白名单推送、订阅快照 |
@@ -208,7 +209,7 @@ curl -s "localhost:$LP/v1/ns/instance/list?serviceName=svc"      # 预期能查�
 ## 6. 认证（--auth）
 
 ```bash
-./bin/mini-nacos server --port 18884 --data-dir /tmp/authtest --auth --log-level info > /tmp/authtest.log 2>&1 &
+./bin/mini-nacos server --port 18884 --data-dir /tmp/authtest --auth=true --log-level info > /tmp/authtest.log 2>&1 &
 grep -o 'bootstrapToken[^,]*' /tmp/authtest.log    # 取一次性 token（形如 bootstrapToken":"ab12…）
 ```
 
@@ -469,13 +470,52 @@ pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
 
 ---
 
-## 12. 进阶（可选）
+## 12. M8：JWT 主动吊销与 SDK 容灾快照
+
+### 12.1 token 吊销（design-m8 §2）
+
+接 §6 的 auth 服务端（18884，admin/admin 口令按 §6 流程自建）：
+
+```bash
+TOKEN=<某用户登录后的 JWT>
+curl -s -X POST localhost:18884/v1/auth/token/revoke -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"token\":\"$TOKEN\"}"
+curl -s -o /dev/null -w '%{http_code}\n' localhost:18884/v1/ns/service/list -H "Authorization: Bearer $TOKEN"
+```
+
+| 步骤 | 预期 |
+|---|---|
+| ① 本人自吊销 | `{"ok":true}`；随后原 token 请求 **401** `token revoked` |
+| ② 重新登录 | 新 token 可用（每次登录 jti 不同） |
+| ③ 越权 | operator 吊销他人 token → 403 |
+| ④ admin 吊销任意 | 200 且目标 token 立即 401 |
+| ⑤ 删除用户 | 其存量 token 立即 401（iat 水位，无需逐个吊销） |
+| ⑥ 删除后重建同名用户 | 新 token 可用；**旧 token 仍 401**（水位只前进，防复活） |
+
+### 12.2 SDK 容灾快照（design-m8 §1）
+
+```bash
+./bin/mini-nacos server --port 18848 --data-dir /tmp/m8test --log-level info &
+# 订阅并落盘快照
+go run ./examples/subscriber --addr 127.0.0.1:18848 --data-id app.yaml --service order-svc &  # 示例不含容灾时可用 demo 程序验证
+ls -la /tmp/failover/mininacos-failover.json   # WithFailoverCache 目录下的快照（0600）
+pkill -f "mini-nacos server"                    # 服务端全挂
+```
+
+验证要点（以 `examples/config-holder` 改造 `WithFailoverCache("./fo-cache")` 为例）：
+服务端停止后**重启进程**，`NewClient` 不再报错（降级启动），`Listen` 立即收到
+`FromCache=true` 的最后已知配置、Picker 仍能按最后已知实例列表返回；服务端重启后
+自动重连，发布新值照常推送追平。
+
+---
+
+## 13. 进阶（可选）
 
 - **WAL 半写恢复**：kill -9 server 后向 `data/wal/*.log` 末尾追加半行 JSON 再启动 → 正常恢复且该行被截断（单测 `TestLogStore_TornTail` 覆盖；手动复现：`echo -n '{"index":99' >> data/wal/00000001.log`）。
 - **中部损坏拒启**：把日志第 2 行改坏（保留第 3 行完好）再启动 → 报 `middle corruption` 拒绝启动。
 - **快照与慢消费者**：触发条件分别是写入 1 万条与订阅者停读 256 帧，手动构造成本高，由 `TestRaft_Snapshot*` / `TestConn_SlowConsumer` 覆盖，此处不手测。
 
-## 13. 覆盖对照表
+## 14. 覆盖对照表
 
 | 功能 | 自动化 | 手动章节 |
 |---|---|---|
@@ -485,7 +525,9 @@ pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
 | WS 推送/热更新/重连 | ws/sdk 单测 + accept-m2 | §4 |
 | 集群选主/转发/换主/追平 | raft 单测 + TestM3 全栈 + accept-m3 | §5 |
 | 认证与角色 | authsvc/server 单测 | §6 |
+| JWT 吊销 | authsvc/server 单测（黑名单/水位/快照 v2） | §12.1 |
 | SDK 鉴权与多地址 | sdk 单测 | §6/§8.3 |
+| SDK 容灾快照 | sdk 单测（播种/落盘/降级启动） | §12.2 |
 | 灰度 | configsvc/ws 单测 + accept-m3 | §7 |
 | /metrics 与线性一致读 | metrics/server 单测 | §8 |
 | 命名空间/订阅/导入导出 | nssvc/server 单测 | §9.1–9.3 |
@@ -493,9 +535,9 @@ pkill -f "mini-nacos server"; sleep 1   # 本节结束清理
 | 服务元数据/防雪崩/权重热调 | naming/server 单测 | §10.1–10.2 |
 | 持久实例/服务端探测 | naming prober 单测 + server 单测 | §10.3 |
 | TLS/trace/限流 | tlsconf/tracing/ratelimit/server/sdk 单测 | §11 |
-| 存储边界 | storage 单测 | §12 |
+| 存储边界 | storage 单测 | §13 |
 
-## 14. 常见问题
+## 15. 常见问题
 
 | 现象 | 处置 |
 |---|---|

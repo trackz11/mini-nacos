@@ -168,6 +168,7 @@ func buildApp(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ap
 	if authSvc != nil {
 		router.Register(consensus.CmdUpsertUser, authSvc)
 		router.Register(consensus.CmdDeleteUser, authSvc)
+		router.Register(consensus.CmdRevokeToken, authSvc)
 	}
 	router.Register(consensus.CmdCreateNamespace, nsSvc)
 	router.Register(consensus.CmdDeleteNamespace, nsSvc)

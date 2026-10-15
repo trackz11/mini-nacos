@@ -32,6 +32,10 @@ type WSConfig struct {
 	PingPeriod      time.Duration // ping 周期；同时决定读空闲超时（3 倍）
 	Jitter          float64       // 退避抖动幅度（0.2 = ±20%）
 	TLSClientConfig *tls.Config   // 非空 = wss + 该 TLS 配置（M7）
+	// RetryForever 首连全部地址失败后不放弃，转后台按退避持续重试（容灾降级启动，
+	// design-m8 §1.2）；Dial 仍返回最后一次错误，成功后触发 OnReconnect。
+	// 缺省 false = 首连失败即放弃（现状）。
+	RetryForever bool
 }
 
 // DefaultWSConfig 返回 §8.1 默认参数：1s 起、×2、上限 30s、±20% 抖动、20s ping。
@@ -125,6 +129,9 @@ func (t *wsTransport) Dial(ctx context.Context) error {
 		}
 	}
 	if err != nil {
+		if t.cfg.RetryForever && !t.isClosed() {
+			go t.retryLoop() // 容灾降级启动：首连失败转后台退避重试（design-m8 §1.2）
+		}
 		return err
 	}
 	dead := t.swapConn(conn)
@@ -132,6 +139,35 @@ func (t *wsTransport) Dial(ctx context.Context) error {
 	go t.pingLoop(conn, dead)
 	go t.supervise(dead)
 	return nil
+}
+
+// retryLoop 首连失败的兜底：按退避（含抖动）反复尝试，多地址模式轮换地址；
+// 成功后接管常规连接管理并触发重连回调（会话层据此重放订阅）。
+func (t *wsTransport) retryLoop() {
+	backoff := t.cfg.BackoffMin
+	for {
+		if !t.sleep(t.jitter(backoff)) {
+			return // Close 期间退出
+		}
+		conn, err := t.dialOnce(context.Background())
+		if err != nil {
+			if t.cfg.Servers != nil && t.cfg.Servers.Len() > 1 {
+				t.cfg.Servers.Rotate() // 换一个地址再退避重试
+			}
+			backoff = t.nextBackoff(backoff)
+			continue
+		}
+		if t.isClosed() {
+			_ = conn.Close()
+			return
+		}
+		dead := t.swapConn(conn)
+		go t.readLoop(conn, dead)
+		go t.pingLoop(conn, dead)
+		go t.supervise(dead)
+		t.fireReconnect()
+		return
+	}
 }
 
 // supervise 连接断开后按指数退避（含抖动）重连，成功后重置退避并触发回调。

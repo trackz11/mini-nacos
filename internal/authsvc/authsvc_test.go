@@ -64,17 +64,23 @@ func TestAuth_UpsertLoginRoles(t *testing.T) {
 	_, _, err = svc.Login("ghost", "whatever")
 	require.ErrorIs(t, err, ErrInvalidCredentials)
 
-	// Authenticate 解出正确 Identity
+	// Authenticate 解出正确 Identity（Jti/Iat 属签发随机量，逐字段断言）
 	id, err := svc.Authenticate(token)
 	require.NoError(t, err)
-	require.Equal(t, Identity{Username: "op1", Role: RoleOperator, Namespaces: []string{"public", "test"}}, id)
+	require.Equal(t, "op1", id.Username)
+	require.Equal(t, RoleOperator, id.Role)
+	require.Equal(t, []string{"public", "test"}, id.Namespaces)
+	require.NotEmpty(t, id.Jti, "M8 起签发的 token 必须携带 jti")
+	require.NotZero(t, id.Iat)
 
 	// admin（namespaces 为 nil）可登录
 	adminToken, _, err := svc.Login("admin", "admin-pass")
 	require.NoError(t, err)
 	adminID, err := svc.Authenticate(adminToken)
 	require.NoError(t, err)
-	require.Equal(t, Identity{Username: "admin", Role: RoleAdmin, Namespaces: []string{}}, adminID)
+	require.Equal(t, "admin", adminID.Username)
+	require.Equal(t, RoleAdmin, adminID.Role)
+	require.Empty(t, adminID.Namespaces)
 
 	// 过期 token：手工构造 exp 在过去的 claims，用同一 secret 签名
 	expired := svc.signClaims(jwtClaims{
@@ -256,13 +262,13 @@ func TestAuth_SnapshotRestore(t *testing.T) {
 	data, err := svc.SnapshotData()
 	require.NoError(t, err)
 
-	// 导出按 username 排序、hash 完整保留
-	var raw []User
+	// 导出按 username 排序、hash 完整保留（M8 v2 对象格式）
+	var raw snapshotV2
 	require.NoError(t, json.Unmarshal(data, &raw))
-	require.Len(t, raw, 2)
-	require.Equal(t, "a-user", raw[0].Username)
-	require.NotEmpty(t, raw[0].PasswordHash)
-	require.NotEmpty(t, raw[1].PasswordHash)
+	require.Len(t, raw.Users, 2)
+	require.Equal(t, "a-user", raw.Users[0].Username)
+	require.NotEmpty(t, raw.Users[0].PasswordHash)
+	require.NotEmpty(t, raw.Users[1].PasswordHash)
 
 	// 目标服务先有脏数据，RestoreData 清空后恢复
 	target := New(testSecret, discardLogger())
@@ -281,4 +287,88 @@ func TestAuth_SnapshotRestore(t *testing.T) {
 	require.NoError(t, err, "恢复后 hash 可登录")
 
 	require.Error(t, target.RestoreData([]byte("{not json")))
+}
+
+// TestAuth_RevokeToken M8：单 token 黑名单（design-m8 §2.2①）。
+func TestAuth_RevokeToken(t *testing.T) {
+	svc, _ := newBound(t)
+	ctx := context.Background()
+	require.NoError(t, svc.Upsert(ctx, "root", "op1", "pass-11", RoleOperator, []string{"public"}))
+
+	token, _, err := svc.Login("op1", "pass-11")
+	require.NoError(t, err)
+	id, err := svc.Authenticate(token)
+	require.NoError(t, err)
+
+	// 他人（非 admin）不可吊销；本人可以
+	require.ErrorIs(t, svc.RevokeToken(ctx, Identity{Username: "other", Role: RoleOperator}, token), ErrForbidden)
+	require.NoError(t, svc.RevokeToken(ctx, Identity{Username: "op1", Role: RoleOperator}, token))
+	_, err = svc.Authenticate(token)
+	require.ErrorIs(t, err, ErrTokenRevoked)
+
+	// 重复吊销幂等；admin 可吊销任何人的
+	require.NoError(t, svc.RevokeToken(ctx, Identity{Username: "root", Role: RoleAdmin}, token))
+
+	// 新登录不受影响
+	token2, _, err := svc.Login("op1", "pass-11")
+	require.NoError(t, err)
+	_, err = svc.Authenticate(token2)
+	require.NoError(t, err)
+	require.NotEqual(t, id.Jti, mustJti(t, svc, token2), "两次登录的 jti 必须不同")
+}
+
+func mustJti(t *testing.T, svc *Service, token string) string {
+	t.Helper()
+	id, err := svc.Authenticate(token)
+	require.NoError(t, err)
+	return id.Jti
+}
+
+// TestAuth_DeleteUserRevokes M8：删除用户 → 存量 token 因 iat 水位立即失效；
+// 重建用户后新 token 可用、旧 token 仍拒（design-m8 §2.2②）。
+func TestAuth_DeleteUserRevokes(t *testing.T) {
+	svc, _ := newBound(t)
+	ctx := context.Background()
+	require.NoError(t, svc.Upsert(ctx, "root", "tmp-user", "pass-22", RoleReader, []string{"public"}))
+	oldToken, _, err := svc.Login("tmp-user", "pass-22")
+	require.NoError(t, err)
+
+	require.NoError(t, svc.Delete(ctx, "root", "tmp-user"))
+	_, err = svc.Authenticate(oldToken)
+	require.ErrorIs(t, err, ErrTokenRevoked, "删除用户后存量 token 必须立即失效")
+
+	// 重建：水位清除，新 token 可用；旧 token（iat 早于水位）仍拒
+	require.NoError(t, svc.Upsert(ctx, "root", "tmp-user", "pass-33", RoleReader, []string{"public"}))
+	newToken, _, err := svc.Login("tmp-user", "pass-33")
+	require.NoError(t, err)
+	_, err = svc.Authenticate(newToken)
+	require.NoError(t, err)
+	_, err = svc.Authenticate(oldToken)
+	require.ErrorIs(t, err, ErrTokenRevoked)
+}
+
+// TestAuth_RevokeSnapshot M8：吊销态随快照 v2 往返；旧数组格式恢复时吊销态清零。
+func TestAuth_RevokeSnapshot(t *testing.T) {
+	svc, _ := newBound(t)
+	ctx := context.Background()
+	require.NoError(t, svc.Upsert(ctx, "root", "op1", "pass-11", RoleOperator, []string{"public"}))
+	token, _, err := svc.Login("op1", "pass-11")
+	require.NoError(t, err)
+	require.NoError(t, svc.RevokeToken(ctx, Identity{Username: "root", Role: RoleAdmin}, token))
+	require.NoError(t, svc.Upsert(ctx, "root", "gone", "pass-99", RoleReader, nil))
+	require.NoError(t, svc.Delete(ctx, "root", "gone"))
+
+	data, err := svc.SnapshotData()
+	require.NoError(t, err)
+
+	target := New(testSecret, discardLogger())
+	require.NoError(t, target.RestoreData(data))
+	_, err = target.Authenticate(token)
+	require.ErrorIs(t, err, ErrTokenRevoked, "黑名单须随快照恢复")
+
+	// 旧数组格式（M3~M7）：吊销态清零，用户可恢复
+	legacy := []byte(`[{"username":"legacy","passwordHash":"x","role":"reader","namespaces":[]}]`)
+	require.NoError(t, target.RestoreData(legacy))
+	_, ok := target.Get("legacy")
+	require.True(t, ok)
 }

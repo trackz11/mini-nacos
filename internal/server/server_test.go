@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -564,6 +566,72 @@ func TestPersistentInstanceRegister(t *testing.T) {
 	// Beat 持久实例：no-op 返回 200（SDK 心跳循环兼容）
 	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/v1/ns/beat", regBody("db-svc", "127.0.0.1", 8848))
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+// ---------- M8：token 吊销端点（design-m8 §2.3） ----------
+
+// randPassword 测试口令每次随机生成（安全约束：源码不落可用凭据字面量）。
+func randPassword(t *testing.T) string {
+	t.Helper()
+	buf := make([]byte, 12)
+	_, err := rand.Read(buf)
+	require.NoError(t, err)
+	return hex.EncodeToString(buf)
+}
+
+func TestTokenRevokeEndpoint(t *testing.T) {
+	ts, authSvc := newAuthServer(t)
+	pass := randPassword(t)
+
+	// 建 admin 与 operator 两个用户并登录拿 token
+	boot := authSvc.IssueBootstrapToken()
+	_, _ = doJSONWithHeader(t, http.MethodPost, ts.URL+"/v1/auth/user",
+		map[string]any{"username": "admin", "password": pass, "role": "admin"},
+		map[string]string{"X-Bootstrap-Token": boot})
+	login := func(user string) string {
+		_, raw := doJSON(t, http.MethodPost, ts.URL+"/v1/auth/login",
+			map[string]string{"username": user, "password": pass})
+		var lr struct {
+			Token string `json:"token"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &lr))
+		return lr.Token
+	}
+	adminToken := login("admin")
+
+	_, _ = doJSONWithHeader(t, http.MethodPost, ts.URL+"/v1/auth/user",
+		map[string]any{"username": "op1", "password": pass, "role": "operator", "namespaces": []string{"public"}},
+		map[string]string{"Authorization": "Bearer " + adminToken})
+	opToken := login("op1")
+
+	// 本人自吊销 → 该 token 立即 401
+	resp, _ := doJSONWithHeader(t, http.MethodPost, ts.URL+"/v1/auth/token/revoke",
+		map[string]string{"token": opToken}, map[string]string{"Authorization": "Bearer " + opToken})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = doJSONWithHeader(t, http.MethodGet, ts.URL+"/v1/ns/service/list", nil,
+		map[string]string{"Authorization": "Bearer " + opToken})
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+	// 越权：operator 吊销 admin 的 token → 403；admin 吊销别人的 → 200 且生效
+	opToken2 := login("op1")
+	resp, _ = doJSONWithHeader(t, http.MethodPost, ts.URL+"/v1/auth/token/revoke",
+		map[string]string{"token": adminToken}, map[string]string{"Authorization": "Bearer " + opToken2})
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	resp, _ = doJSONWithHeader(t, http.MethodPost, ts.URL+"/v1/auth/token/revoke",
+		map[string]string{"token": opToken2}, map[string]string{"Authorization": "Bearer " + adminToken})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = doJSONWithHeader(t, http.MethodGet, ts.URL+"/v1/ns/service/list", nil,
+		map[string]string{"Authorization": "Bearer " + opToken2})
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+	// 删除用户 → 其存量 token 立即失效（水位）
+	opToken3 := login("op1")
+	resp, _ = doJSONWithHeader(t, http.MethodDelete, ts.URL+"/v1/auth/user?username=op1", nil,
+		map[string]string{"Authorization": "Bearer " + adminToken})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = doJSONWithHeader(t, http.MethodGet, ts.URL+"/v1/ns/service/list", nil,
+		map[string]string{"Authorization": "Bearer " + opToken3})
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 }
 
 // ---------- M7：trace 与限流中间件（design-m7 §2/§3） ----------

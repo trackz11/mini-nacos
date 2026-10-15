@@ -28,7 +28,7 @@ type User struct {
 	Namespaces   []string `json:"namespaces"`   // operator/reader 授权范围；admin 忽略
 }
 
-// 命令 payload（CmdUpsertUser / CmdDeleteUser）。
+// 命令 payload（CmdUpsertUser / CmdDeleteUser / CmdRevokeToken）。
 
 type UpsertUserPayload struct {
 	Operator string
@@ -36,8 +36,17 @@ type UpsertUserPayload struct {
 }
 
 type DeleteUserPayload struct {
-	Operator string
-	Username string
+	Operator  string
+	Username  string
+	DeletedAt time.Time // M8：Propose 侧生成，Apply 据此设置用户吊销水位（确定性）
+}
+
+// RevokeTokenPayload 单 token 吊销（M8，design-m8 §2.2）。
+type RevokeTokenPayload struct {
+	Jti       string    // 目标 token 的 jti
+	Sub       string    // 目标用户（快照可读性）
+	Exp       int64     // token 原有效期（到点后惰性清理黑名单）
+	RevokedAt time.Time // 命令时间戳：兼作清理黑名单的逻辑时钟
 }
 
 // 角色枚举。
@@ -52,6 +61,8 @@ var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrInvalidToken       = errors.New("invalid token")
 	ErrTokenExpired       = errors.New("token expired")
+	ErrTokenRevoked       = errors.New("token revoked") // M8：jti 黑名单或用户删除水位命中
+	ErrForbidden          = errors.New("not allowed to revoke this token")
 )
 
 // Action 权限动作（§6.2 权限矩阵的行）。
@@ -64,10 +75,13 @@ const (
 )
 
 // Identity 认证通过后的主体；由 Authenticate 从 JWT claims 解出。
+// Jti/Iat 供吊销端点识别目标 token（M8）。
 type Identity struct {
 	Username   string
 	Role       string
 	Namespaces []string
+	Jti        string
+	Iat        int64
 }
 
 var (
@@ -76,15 +90,24 @@ var (
 )
 
 // Service 认证门面：实现 consensus.StateMachine 与重放抑制钩子。
-// bootstraps 是仅存本节点内存的一次性 bootstrap token（§6.3），不进状态机。
+// bootstraps 是仅存本节点内存的一次性 bootstrap token（§6.3），不进状态机；
+// revoked/revokedAt 是 M8 吊销态（随日志复制、随快照持久化）。
 type Service struct {
 	secret     []byte
 	cons       consensus.Consensus
 	mu         sync.RWMutex
-	users      map[string]*User     // key = username
-	bootstraps map[string]time.Time // token → 过期时刻
+	users      map[string]*User        // key = username
+	bootstraps map[string]time.Time    // token → 过期时刻
+	revoked    map[string]revokedEntry // jti → 到期与归属（过期后惰性清理）
+	revokedAt  map[string]int64        // username → 吊销水位（Unix 纳秒；签发时刻早于它的 token 全失效）
 	replaying  atomic.Bool
 	log        *slog.Logger
+}
+
+// revokedEntry 单 token 黑名单条目。
+type revokedEntry struct {
+	Exp int64  // token 原有效期（Unix 秒）
+	Sub string // 归属用户
 }
 
 func New(secret []byte, logger *slog.Logger) *Service {
@@ -92,6 +115,8 @@ func New(secret []byte, logger *slog.Logger) *Service {
 		secret:     append([]byte(nil), secret...),
 		users:      map[string]*User{},
 		bootstraps: map[string]time.Time{},
+		revoked:    map[string]revokedEntry{},
+		revokedAt:  map[string]int64{},
 		log:        logger,
 	}
 }
@@ -141,6 +166,7 @@ func (s *Service) Upsert(ctx context.Context, operator string, username, passwor
 }
 
 // Delete 删除用户；不存在返回 ErrUserNotFound（不进日志）。
+// M8：删除即吊销该用户全部存量 token（Apply 设置 iat 水位）。
 func (s *Service) Delete(ctx context.Context, operator, username string) error {
 	if _, ok := s.Get(username); !ok {
 		return ErrUserNotFound
@@ -148,7 +174,37 @@ func (s *Service) Delete(ctx context.Context, operator, username string) error {
 	if s.cons == nil {
 		return errors.New("authsvc: consensus not bound yet")
 	}
-	cmd, err := consensus.NewCommand(consensus.CmdDeleteUser, DeleteUserPayload{Operator: operator, Username: username})
+	cmd, err := consensus.NewCommand(consensus.CmdDeleteUser, DeleteUserPayload{
+		Operator: operator, Username: username, DeletedAt: time.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	return s.cons.Propose(ctx, cmd)
+}
+
+// RevokeToken 吊销单个 token（M8，design-m8 §2.3）：本人可吊销自己的，admin 可吊销
+// 任何人的。目标 token 只要求签名可验（是否过期/已吊销不影响受理——幂等成功）。
+func (s *Service) RevokeToken(ctx context.Context, actor Identity, token string) error {
+	if s.cons == nil {
+		return errors.New("authsvc: consensus not bound yet")
+	}
+	c, err := s.parseTokenOnly(token)
+	if err != nil {
+		return err
+	}
+	if actor.Role != RoleAdmin && actor.Username != c.Sub {
+		return ErrForbidden
+	}
+	s.mu.RLock()
+	_, already := s.revoked[c.Jti]
+	s.mu.RUnlock()
+	if already {
+		return nil // 幂等
+	}
+	cmd, err := consensus.NewCommand(consensus.CmdRevokeToken, RevokeTokenPayload{
+		Jti: c.Jti, Sub: c.Sub, Exp: c.Exp, RevokedAt: time.Now(),
+	})
 	if err != nil {
 		return err
 	}
@@ -205,7 +261,8 @@ func (s *Service) NamespaceUsed(ns string) bool {
 	return false
 }
 
-// Apply 实现 consensus.StateMachine：按 §6.1 幂等矩阵执行（upsert 覆盖、delete 不存在 no-op）。
+// Apply 实现 consensus.StateMachine：按 §6.1 幂等矩阵执行（upsert 覆盖、delete 不存在
+// no-op；M8 增补 revoke 与删除水位）。
 func (s *Service) Apply(cmd consensus.Command) error {
 	switch cmd.Type {
 	case consensus.CmdUpsertUser:
@@ -220,7 +277,14 @@ func (s *Service) Apply(cmd consensus.Command) error {
 		if err := consensus.DecodePayload(cmd, &p); err != nil {
 			return err
 		}
-		s.applyDelete(p.Username)
+		s.applyDelete(p.Username, p.DeletedAt)
+		return nil
+	case consensus.CmdRevokeToken:
+		var p RevokeTokenPayload
+		if err := consensus.DecodePayload(cmd, &p); err != nil {
+			return err
+		}
+		s.applyRevoke(p)
 		return nil
 	default:
 		return fmt.Errorf("authsvc: unknown command type %q", cmd.Type)
@@ -228,6 +292,8 @@ func (s *Service) Apply(cmd consensus.Command) error {
 }
 
 // applyUpsert：插入或整体覆盖（幂等）。nil namespaces 归一为空切片，保证快照字节稳定。
+// M8：不清除吊销水位——水位只前进（delete 时取 max）。否则「删除→重建同名用户」
+// 会让旧账号的已失效 token 复活；重建后的新 token 签发时刻自然晚于水位，不受影响。
 func (s *Service) applyUpsert(u User) {
 	if u.Namespaces == nil {
 		u.Namespaces = []string{}
@@ -238,11 +304,37 @@ func (s *Service) applyUpsert(u User) {
 	s.mu.Unlock()
 }
 
-// applyDelete：不存在为 no-op（重放安全）。
-func (s *Service) applyDelete(username string) {
+// applyDelete：不存在为 no-op（重放安全）；DeletedAt 非零时设置用户吊销水位
+// （纳秒精度：签发时刻早于它的全部 token 失效，M8 design-m8 §2.2②）。
+func (s *Service) applyDelete(username string, deletedAt time.Time) {
 	s.mu.Lock()
 	delete(s.users, username)
+	if !deletedAt.IsZero() {
+		if ts := deletedAt.UnixNano(); ts > s.revokedAt[username] {
+			s.revokedAt[username] = ts
+		}
+	}
 	s.mu.Unlock()
+}
+
+// applyRevoke：jti 入黑名单（已存在为 no-op）；以命令时间戳为逻辑时钟清理已过期条目
+// （Apply 不读墙钟，确定性由 payload 保证）。
+func (s *Service) applyRevoke(p RevokeTokenPayload) {
+	if p.Jti == "" {
+		return // 无 jti 的历史 token 无法按单 token 吊销（水位仍可生效）
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.revoked[p.Jti]; ok {
+		return
+	}
+	now := p.RevokedAt.Unix()
+	for jti, e := range s.revoked {
+		if e.Exp < now {
+			delete(s.revoked, jti)
+		}
+	}
+	s.revoked[p.Jti] = revokedEntry{Exp: p.Exp, Sub: p.Sub}
 }
 
 // Authorize 权限矩阵（§6.2）纯函数：admin 全通过；operator 非管理动作且 namespace ∈ 授权范围；
@@ -275,24 +367,62 @@ func containsNamespace(nss []string, ns string) bool {
 	return false
 }
 
-// SnapshotData 全量导出用户表（含 hash），按 username 排序保证字节稳定（§11 不读时钟）。
+// snapshotV2 M8 快照格式：用户表 + 吊销态（design-m8 §2.2）。
+type snapshotV2 struct {
+	Users     []User             `json:"users"`
+	Revoked   []revokedEntryJSON `json:"revoked"`
+	RevokedAt map[string]int64   `json:"revokedAt"`
+}
+
+type revokedEntryJSON struct {
+	Jti string `json:"jti"`
+	Exp int64  `json:"exp"`
+	Sub string `json:"sub"`
+}
+
+// SnapshotData 全量导出用户表与吊销态，按 key 排序保证字节稳定（§11 不读时钟）。
 func (s *Service) SnapshotData() ([]byte, error) {
 	s.mu.RLock()
 	users := make([]User, 0, len(s.users))
 	for _, u := range s.users {
 		users = append(users, *u)
 	}
+	revoked := make([]revokedEntryJSON, 0, len(s.revoked))
+	for jti, e := range s.revoked {
+		revoked = append(revoked, revokedEntryJSON{Jti: jti, Exp: e.Exp, Sub: e.Sub})
+	}
+	revokedAt := make(map[string]int64, len(s.revokedAt))
+	for k, v := range s.revokedAt {
+		revokedAt[k] = v
+	}
 	s.mu.RUnlock()
 	sort.Slice(users, func(i, j int) bool { return users[i].Username < users[j].Username })
-	return json.Marshal(users)
+	sort.Slice(revoked, func(i, j int) bool { return revoked[i].Jti < revoked[j].Jti })
+	return json.Marshal(snapshotV2{Users: users, Revoked: revoked, RevokedAt: revokedAt})
 }
 
 // RestoreData 清空后整体恢复（快照聚合 / InstallSnapshot 路径）；非法字节报错且不改动现态。
+// 兼容旧格式：JSON 数组（M3~M7 的 []User）→ 吊销态清零重建。
 func (s *Service) RestoreData(data []byte) error {
-	var users []User
-	if err := json.Unmarshal(data, &users); err != nil {
+	if len(data) > 0 && data[0] == '[' {
+		var users []User
+		if err := json.Unmarshal(data, &users); err != nil {
+			return fmt.Errorf("authsvc: decode legacy snapshot: %w", err)
+		}
+		return s.restore(users, nil, nil)
+	}
+	var p snapshotV2
+	if err := json.Unmarshal(data, &p); err != nil {
 		return fmt.Errorf("authsvc: decode snapshot: %w", err)
 	}
+	revoked := make(map[string]revokedEntry, len(p.Revoked))
+	for _, e := range p.Revoked {
+		revoked[e.Jti] = revokedEntry{Exp: e.Exp, Sub: e.Sub}
+	}
+	return s.restore(p.Users, revoked, p.RevokedAt)
+}
+
+func (s *Service) restore(users []User, revoked map[string]revokedEntry, revokedAt map[string]int64) error {
 	usersMap := make(map[string]*User, len(users))
 	for _, u := range users {
 		if u.Namespaces == nil {
@@ -301,8 +431,16 @@ func (s *Service) RestoreData(data []byte) error {
 		c := u
 		usersMap[c.Username] = &c
 	}
+	if revoked == nil {
+		revoked = map[string]revokedEntry{}
+	}
+	if revokedAt == nil {
+		revokedAt = map[string]int64{}
+	}
 	s.mu.Lock()
 	s.users = usersMap
+	s.revoked = revoked
+	s.revokedAt = revokedAt
 	s.mu.Unlock()
 	return nil
 }

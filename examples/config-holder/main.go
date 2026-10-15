@@ -28,12 +28,15 @@ type AppConfig struct {
 	Mode     string `json:"mode"`
 }
 
-// holder 全局配置持有者。包内各处通过 loadAppConfig() 读快照。
+// holder 全局配置持有者。包内各处通过 loadAppConfig() 读快照；
+// 启动即初始化零值对象，任何时刻 Load() 都非 nil。
 type configHolder struct {
 	v atomic.Pointer[AppConfig]
 }
 
 var holder configHolder
+
+func init() { holder.v.Store(&AppConfig{}) }
 
 // load 读当前配置快照（无锁；拿到的是完整对象，不会被半更新污染）。
 func load() AppConfig { return *holder.v.Load() }
@@ -51,17 +54,29 @@ func store(content string) error {
 
 func main() {
 	addr := "127.0.0.1:8848"
-	if len(os.Args) > 2 && os.Args[1] == "--addr" {
-		addr = os.Args[2]
+	failoverDir := ""
+	args := os.Args[1:]
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == "--addr" {
+			addr = args[i+1]
+		}
+		if args[i] == "--failover" {
+			failoverDir = args[i+1]
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	client, err := mininacos.NewClient(addr,
-		mininacos.WithHeartbeatInterval(5*time.Second),
+	opts := []mininacos.Option{
+		mininacos.WithHeartbeatInterval(5 * time.Second),
 		mininacos.WithBackoff(500*time.Millisecond, 5*time.Second),
-	)
+	}
+	if failoverDir != "" {
+		// 容灾快照：服务端全挂时以本地最后已知值降级启动（design-m8 §1）
+		opts = append(opts, mininacos.WithFailoverCache(failoverDir))
+	}
+	client, err := mininacos.NewClient(addr, opts...)
 	if err != nil {
 		fmt.Println("connect failed:", err)
 		os.Exit(1)
@@ -83,7 +98,11 @@ func main() {
 			fmt.Println("[config] 更新被拒绝（保留旧值）:", err)
 			return
 		}
-		fmt.Printf("[config] 热更新生效: %+v\n", load())
+		src := "推送"
+		if e.FromCache {
+			src = "容灾快照"
+		}
+		fmt.Printf("[config] 热更新生效（%s）: %+v\n", src, load())
 	})
 	if err != nil {
 		fmt.Println("listen failed:", err)

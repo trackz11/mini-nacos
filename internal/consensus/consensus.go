@@ -26,6 +26,8 @@ const (
 	CmdPublishBeta CommandType = "PublishBeta"
 	CmdBetaRelease CommandType = "BetaRelease"
 	CmdBetaAbandon CommandType = "BetaAbandon"
+	// M8：token 吊销命令（design-m8 §2.2），由 authsvc 应用
+	CmdRevokeToken CommandType = "RevokeToken"
 	// M5：命名空间命令（design-m5 §1），由 nssvc 应用
 	CmdCreateNamespace CommandType = "CreateNamespace"
 	CmdDeleteNamespace CommandType = "DeleteNamespace"
