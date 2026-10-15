@@ -184,12 +184,6 @@ curl -si 'localhost:8848/v1/ns/instance/list?serviceName=order-svc' | grep X-Min
 
 ## 文档
 
-- [docs/PRD.md](docs/PRD.md) — 产品需求（第一期范围、里程碑与验收）
-- [docs/design-m1.md](docs/design-m1.md) — M0/M1 实现规格
-- [docs/design-m2.md](docs/design-m2.md) — M2 实现规格（帧协议、SDK 分层、存储可替换性）
-- [docs/design-m3.md](docs/design-m3.md) — M3 实现规格（Raft、鉴权、灰度）
-- [docs/design-m4.md](docs/design-m4.md) — M4 实现规格（历史/回滚、SDK 鉴权与多地址、metrics、ReadIndex）
-- [docs/design-m5.md](docs/design-m5.md) — M5 实现规格（命名空间、订阅查询、导入导出、控制台）
-- [docs/design-m6.md](docs/design-m6.md) — M6 实现规格（服务元数据/防雪崩/权重热调、持久实例探测）
-- [docs/design-m7.md](docs/design-m7.md) — M7 实现规格（TLS/Trace/限流契约）
-- [docs/TESTING.md](docs/TESTING.md) — 全量测试指南（按序执行）
+完整的文档体系（参考 Nacos 文档目录组织）见 **[docs/index.md](docs/index.md)**：概念模型、快速开始、Go SDK 指南、Open API 参考、部署/可观测/压测运维指南、架构说明与 FAQ。
+
+里程碑实现规格（内部依据）：`docs/design-m1.md` ~ `design-m8.md`、`docs/PRD.md`；验收手册：[docs/TESTING.md](docs/TESTING.md)。
