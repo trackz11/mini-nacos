@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { apiGet, ApiError, errorMessage } from "../api";
+import { apiDelete, apiGet, apiPost, ApiError, errorMessage } from "../api";
 import { Badge } from "../components/Badge";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Empty } from "../components/Empty";
 import { ErrorBar } from "../components/ErrorBar";
 import { Loading } from "../components/Loading";
@@ -12,6 +13,14 @@ import type { ConfigDetail, ConfigHistoryItem, ConfigHistoryResp, ConfigItem, Co
 
 const PAGE_SIZE = 20;
 const FETCH_SIZE = 500; // 一次拉取配置列表，前端分页
+
+// 发布格式可选项（与后端 text|yaml|json|properties 约定一致）。
+const FORMATS = ["text", "yaml", "json", "properties"] as const;
+type ConfigFormat = (typeof FORMATS)[number];
+
+function isFormat(value: string | undefined): value is ConfigFormat {
+  return value !== undefined && (FORMATS as readonly string[]).includes(value);
+}
 
 // 抽屉定位用的配置三元组。
 interface ConfigKey {
@@ -43,13 +52,36 @@ function GraySection({ gray }: { gray: GrayInfo }) {
   );
 }
 
-// 配置详情抽屉：基本信息、内容、灰度与历史版本（详情 404 单独提示）。
-function ConfigDrawer({ configKey, onClose }: { configKey: ConfigKey; onClose: () => void }) {
+// 抽屉内写操作的确认框：删除 / 回滚到指定版本 / 发布空内容。
+type DrawerConfirm =
+  | { kind: "delete" }
+  | { kind: "rollback"; version: number }
+  | { kind: "publishEmpty" };
+
+// 配置详情抽屉：基本信息、内容（可编辑发布）、灰度与历史版本（可回滚），支持删除。
+function ConfigDrawer({
+  configKey,
+  onClose,
+  onChanged,
+}: {
+  configKey: ConfigKey;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
   const [detail, setDetail] = useState<ConfigDetail | null>(null);
   const [history, setHistory] = useState<ConfigHistoryItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
+  // 编辑态：内容/格式草稿、写操作进行中、确认框与行内成功提示。
+  const [editing, setEditing] = useState(false);
+  const [draftContent, setDraftContent] = useState("");
+  const [draftFormat, setDraftFormat] = useState<ConfigFormat>("text");
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState<DrawerConfirm | null>(null);
+  const [hint, setHint] = useState<string | null>(null);
+  // 详情/历史刷新计数：发布、回滚成功后 +1 重新拉取。
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -69,22 +101,127 @@ function ConfigDrawer({ configKey, onClose }: { configKey: ConfigKey; onClose: (
     return () => {
       alive = false;
     };
-  }, [configKey]);
+  }, [configKey, reloadTick]);
+
+  // 详情（重新）加载后同步编辑草稿并退出编辑态。
+  useEffect(() => {
+    if (detail === null) return;
+    setEditing(false);
+    setDraftContent(detail.content);
+    setDraftFormat(isFormat(detail.format) ? detail.format : "text");
+  }, [detail]);
+
+  // 发布/回滚成功后的统一刷新：详情 + 历史 + 外层列表。
+  const refreshAll = () => {
+    setReloadTick((t) => t + 1);
+    onChanged();
+  };
+
+  const publishDraft = () => {
+    setBusy(true);
+    setError(null);
+    setHint(null);
+    apiPost<{ ok: boolean }>("/v1/cs/config", {
+      namespace: configKey.namespace,
+      group: configKey.group,
+      dataId: configKey.dataId,
+      content: draftContent,
+      format: draftFormat,
+    })
+      .then(() => {
+        setBusy(false);
+        setConfirm(null);
+        setEditing(false);
+        setHint("发布成功");
+        refreshAll();
+      })
+      .catch((e: unknown) => {
+        setBusy(false);
+        setConfirm(null);
+        setError(errorMessage(e));
+      });
+  };
+
+  const handleSaveClick = () => {
+    if (draftContent.trim() === "") {
+      setConfirm({ kind: "publishEmpty" }); // 空内容可直接提交，但需二次确认
+      return;
+    }
+    publishDraft();
+  };
+
+  const handleDelete = () => {
+    setBusy(true);
+    setError(null);
+    const query = `namespace=${enc(configKey.namespace)}&group=${enc(configKey.group)}&dataId=${enc(configKey.dataId)}`;
+    apiDelete<{ ok: boolean }>(`/v1/cs/config?${query}`)
+      .then(() => {
+        onChanged(); // 刷新列表
+        onClose(); // 配置已删，关抽屉
+      })
+      .catch((e: unknown) => {
+        setBusy(false);
+        setConfirm(null);
+        setError(errorMessage(e));
+      });
+  };
+
+  const handleRollback = (version: number) => {
+    setBusy(true);
+    setError(null);
+    setHint(null);
+    apiPost<{ ok: boolean }>("/v1/cs/config/rollback", {
+      namespace: configKey.namespace,
+      group: configKey.group,
+      dataId: configKey.dataId,
+      version,
+    })
+      .then(() => {
+        setBusy(false);
+        setConfirm(null);
+        setHint(`已回滚到 v${version}`);
+        refreshAll();
+      })
+      .catch((e: unknown) => {
+        setBusy(false);
+        setConfirm(null);
+        setError(errorMessage(e));
+      });
+  };
 
   return (
     <>
-      <div className="drawer-overlay" onClick={onClose} />
+      <div className="drawer-overlay" onClick={busy ? undefined : onClose} />
       <aside className="drawer">
         <div className="drawer-head">
           <h3 className="drawer-title">
             {configKey.group} / {configKey.dataId}
           </h3>
-          <button className="btn" onClick={onClose}>
-            关闭
-          </button>
+          <div className="drawer-actions">
+            {detail !== null && !editing && (
+              <>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    setHint(null);
+                    setEditing(true);
+                  }}
+                >
+                  编辑
+                </button>
+                <button className="btn btn-danger" onClick={() => setConfirm({ kind: "delete" })}>
+                  删除配置
+                </button>
+              </>
+            )}
+            <button className="btn" onClick={onClose} disabled={busy}>
+              关闭
+            </button>
+          </div>
         </div>
         {notFound && <Empty text="配置不存在（可能已被删除）" />}
         <ErrorBar error={error} />
+        {hint !== null && <p className="inline-ok">{hint}</p>}
         {detail !== null && (
           <>
             <section className="drawer-section">
@@ -106,7 +243,43 @@ function ConfigDrawer({ configKey, onClose }: { configKey: ConfigKey; onClose: (
             </section>
             <section className="drawer-section">
               <h4 className="drawer-section-title">配置内容</h4>
-              <pre className="content-pre">{detail.content}</pre>
+              {editing ? (
+                <>
+                  <label className="form-row">
+                    <span>格式</span>
+                    <select
+                      className="input"
+                      value={draftFormat}
+                      onChange={(e) => setDraftFormat(e.target.value as ConfigFormat)}
+                      disabled={busy}
+                    >
+                      {FORMATS.map((f) => (
+                        <option key={f} value={f}>
+                          {f}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <textarea
+                    className="input textarea"
+                    value={draftContent}
+                    onChange={(e) => setDraftContent(e.target.value)}
+                    disabled={busy}
+                    rows={14}
+                    spellCheck={false}
+                  />
+                  <div className="drawer-actions drawer-actions-end">
+                    <button className="btn" onClick={() => setEditing(false)} disabled={busy}>
+                      取消
+                    </button>
+                    <button className="btn btn-primary" onClick={handleSaveClick} disabled={busy}>
+                      {busy ? "发布中…" : "保存发布"}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <pre className="content-pre">{detail.content}</pre>
+              )}
             </section>
             {detail.gray !== undefined && <GraySection gray={detail.gray} />}
             <section className="drawer-section">
@@ -127,6 +300,7 @@ function ConfigDrawer({ configKey, onClose }: { configKey: ConfigKey; onClose: (
                       <th>digest</th>
                       <th>格式</th>
                       <th>时间</th>
+                      <th>操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -139,6 +313,19 @@ function ConfigDrawer({ configKey, onClose }: { configKey: ConfigKey; onClose: (
                         <td className="mono muted">{shortDigest(h.digest)}</td>
                         <td>{h.format ?? "-"}</td>
                         <td className="muted">{formatTime(h.updatedAt)}</td>
+                        <td>
+                          {h.type === "publish" ? (
+                            <button
+                              className="btn btn-sm"
+                              disabled={busy}
+                              onClick={() => setConfirm({ kind: "rollback", version: h.version })}
+                            >
+                              回滚
+                            </button>
+                          ) : (
+                            <span className="muted">-</span>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -149,25 +336,202 @@ function ConfigDrawer({ configKey, onClose }: { configKey: ConfigKey; onClose: (
         )}
         {detail === null && !notFound && error === null && <Loading text="配置加载中…" />}
       </aside>
+      {confirm?.kind === "delete" && (
+        <ConfirmDialog
+          title="删除配置"
+          danger
+          confirmText="确认删除"
+          busy={busy}
+          onConfirm={handleDelete}
+          onCancel={() => setConfirm(null)}
+        >
+          确定删除配置{" "}
+          <span className="mono">
+            {configKey.namespace} / {configKey.group} / {configKey.dataId}
+          </span>{" "}
+          吗？删除后订阅端将无法再拉取该配置。
+        </ConfirmDialog>
+      )}
+      {confirm?.kind === "rollback" && (
+        <ConfirmDialog
+          title="回滚配置"
+          confirmText="确认回滚"
+          busy={busy}
+          onConfirm={() => handleRollback(confirm.version)}
+          onCancel={() => setConfirm(null)}
+        >
+          确定回滚到版本 <span className="mono">v{confirm.version}</span> 吗？将以该版本的内容重新发布一次。
+        </ConfirmDialog>
+      )}
+      {confirm?.kind === "publishEmpty" && (
+        <ConfirmDialog
+          title="发布空内容"
+          confirmText="仍要发布"
+          busy={busy}
+          onConfirm={publishDraft}
+          onCancel={() => setConfirm(null)}
+        >
+          配置内容为空，确定发布吗？
+        </ConfirmDialog>
+      )}
     </>
   );
 }
 
-// 配置页：命名空间下配置列表，行点击打开右侧详情抽屉。
+// 新建配置抽屉：namespace 用当前页选中项，group 缺省 DEFAULT_GROUP，dataId 必填。
+function CreateConfigDrawer({
+  namespace,
+  onClose,
+  onPublished,
+}: {
+  namespace: string;
+  onClose: () => void;
+  onPublished: () => void;
+}) {
+  const [group, setGroup] = useState("DEFAULT_GROUP");
+  const [dataId, setDataId] = useState("");
+  const [format, setFormat] = useState<ConfigFormat>("text");
+  const [content, setContent] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
+
+  const publish = () => {
+    setSaving(true);
+    setError(null);
+    apiPost<{ ok: boolean }>("/v1/cs/config", {
+      namespace,
+      group,
+      dataId: dataId.trim(),
+      content,
+      format,
+    })
+      .then(() => {
+        onPublished(); // 刷新列表
+        onClose();
+      })
+      .catch((e: unknown) => {
+        setSaving(false);
+        setConfirmEmpty(false);
+        setError(errorMessage(e));
+      });
+  };
+
+  const handleSubmit = () => {
+    if (dataId.trim() === "") {
+      setError("请填写 Data ID");
+      return;
+    }
+    if (content.trim() === "") {
+      setConfirmEmpty(true); // 空内容可直接提交，但需二次确认
+      return;
+    }
+    publish();
+  };
+
+  return (
+    <>
+      <div className="drawer-overlay" onClick={saving ? undefined : onClose} />
+      <aside className="drawer">
+        <div className="drawer-head">
+          <h3 className="drawer-title">新建配置</h3>
+          <button className="btn" onClick={onClose} disabled={saving}>
+            关闭
+          </button>
+        </div>
+        <ErrorBar error={error} />
+        <section className="drawer-section">
+          <div className="form-stack">
+            <label className="form-row">
+              <span>Namespace</span>
+              <input className="input mono" value={namespace} disabled />
+            </label>
+            <label className="form-row">
+              <span>Group</span>
+              <input
+                className="input mono"
+                value={group}
+                onChange={(e) => setGroup(e.target.value)}
+                placeholder="DEFAULT_GROUP"
+                disabled={saving}
+              />
+            </label>
+            <label className="form-row">
+              <span>Data ID（必填）</span>
+              <input
+                className="input mono"
+                value={dataId}
+                onChange={(e) => setDataId(e.target.value)}
+                placeholder="例如 application.properties"
+                disabled={saving}
+              />
+            </label>
+            <label className="form-row">
+              <span>格式</span>
+              <select className="input" value={format} onChange={(e) => setFormat(e.target.value as ConfigFormat)} disabled={saving}>
+                {FORMATS.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="form-row">
+              <span>配置内容</span>
+              <textarea
+                className="input textarea"
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                rows={12}
+                spellCheck={false}
+                disabled={saving}
+              />
+            </label>
+            <button className="btn btn-primary btn-block" onClick={handleSubmit} disabled={saving}>
+              {saving ? "发布中…" : "发布"}
+            </button>
+          </div>
+        </section>
+      </aside>
+      {confirmEmpty && (
+        <ConfirmDialog
+          title="发布空内容"
+          confirmText="仍要发布"
+          busy={saving}
+          onConfirm={publish}
+          onCancel={() => setConfirmEmpty(false)}
+        >
+          配置内容为空，确定发布吗？
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
+// 配置页：命名空间下配置列表，行点击打开右侧详情抽屉；支持新建 / 编辑发布 / 删除 / 回滚。
 export function ConfigsPage() {
   const [ns, setNs] = useState("");
   const [items, setItems] = useState<ConfigItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<ConfigKey | null>(null);
+  const [creating, setCreating] = useState(false);
+  // 刷新计数：新建/发布/删除/回滚成功后 +1 重新拉取列表。
+  const [reloadTick, setReloadTick] = useState(0);
+  const refreshList = () => setReloadTick((t) => t + 1);
+
+  // 切换命名空间时重置分页与选中/新建态。
+  useEffect(() => {
+    setPage(1);
+    setSelected(null);
+    setCreating(false);
+  }, [ns]);
 
   useEffect(() => {
     if (ns === "") return;
     let alive = true;
     setItems(null);
     setError(null);
-    setPage(1);
-    setSelected(null);
     apiGet<ConfigListResp>(`/v1/cs/config/list?namespace=${enc(ns)}&page=1&pageSize=${FETCH_SIZE}`)
       .then((resp) => {
         if (alive) setItems(resp.items ?? []);
@@ -178,7 +542,7 @@ export function ConfigsPage() {
     return () => {
       alive = false;
     };
-  }, [ns]);
+  }, [ns, reloadTick]);
 
   const total = items?.length ?? 0;
   const pageItems = items?.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) ?? [];
@@ -190,6 +554,9 @@ export function ConfigsPage() {
         <span className="toolbar-label">命名空间</span>
         <NamespaceSelect value={ns} onChange={setNs} />
         {items !== null && <span className="muted">共 {total} 条配置</span>}
+        <button className="btn btn-primary toolbar-end" onClick={() => setCreating(true)} disabled={ns === ""}>
+          新建配置
+        </button>
       </div>
       <ErrorBar error={error} />
       {ns !== "" && items === null && error === null && <Loading />}
@@ -232,7 +599,12 @@ export function ConfigsPage() {
           <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPage={setPage} />
         </div>
       )}
-      {selected !== null && <ConfigDrawer configKey={selected} onClose={() => setSelected(null)} />}
+      {creating && ns !== "" && (
+        <CreateConfigDrawer namespace={ns} onClose={() => setCreating(false)} onPublished={refreshList} />
+      )}
+      {selected !== null && (
+        <ConfigDrawer configKey={selected} onClose={() => setSelected(null)} onChanged={refreshList} />
+      )}
     </div>
   );
 }

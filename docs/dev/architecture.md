@@ -4,6 +4,7 @@
 
 | 版本 | 时间 | 修改人 | 修改简介 |
 |---|---|---|---|
+| v1.1 | 2026-10-16 | zelin | 控制台配置写操作（新建/编辑/删除/回滚）；internal/server 按 handler 域拆分为多文件 |
 | v1.0 | 2026-10-15 | zelin | 初版 |
 
 ## 模块总览
@@ -12,7 +13,7 @@
 flowchart TB
     subgraph 入口["入口层"]
         CLI[cobra CLI<br/>config/service/user/namespace/status]
-        CONSOLE[只读控制台<br/>frontend/ React+TS，embed 进二进制]
+        CONSOLE[控制台（配置可编辑，其余只读）<br/>frontend/ React+TS，embed 进二进制]
     end
     subgraph 服务层["internal/server：中间件链（自外向内）"]
         TR[trace] --> RL[限流] --> MT[metrics] --> RC[recover+log] --> AU[auth] --> FW[写转发] --> LI[线性一致读] --> MX[路由 mux]

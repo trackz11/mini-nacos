@@ -24,9 +24,14 @@ const (
 
 // WSConfig wsTransport 参数。
 type WSConfig struct {
-	Addr            string        // 服务地址 host:port，连接 ws://<Addr>/ws；Servers 非 nil 时忽略
-	Servers         *Servers      // 多服务端地址；nil = 单地址模式（只用 Addr）
-	Token           string        // 鉴权 token；非空时拨号 URL 追加 ?token=<url-encoded>
+	Addr string // 服务地址 host:port，连接 ws://<Addr>/ws；Servers 非 nil 时忽略
+	// Servers 多服务端地址；nil = 单地址模式（只用 Addr）
+	Servers *Servers
+	// Token 鉴权 token；非空时拨号 URL 追加 ?token=<url-encoded>
+	Token string
+	// ClientName 连接身份（通常为使用方服务名）；非空时拨号 URL 追加
+	// ?client=<url-encoded>，服务端推送日志与订阅快照按它展示，缺省用对端地址。
+	ClientName      string
 	BackoffMin      time.Duration // 重连退避下限
 	BackoffMax      time.Duration // 重连退避上限
 	PingPeriod      time.Duration // ping 周期；同时决定读空闲超时（3 倍）
@@ -80,7 +85,7 @@ func NewWS(cfg WSConfig) Transport {
 }
 
 // dialURL 构造拨号地址：ws://<addr>/ws；多地址模式取 Servers 当前地址，
-// Token 非空时追加 ?token= 查询参数。
+// Token / ClientName 非空时追加对应查询参数。
 func (t *wsTransport) dialURL() string {
 	addr := t.cfg.Addr
 	if t.cfg.Servers != nil {
@@ -91,9 +96,14 @@ func (t *wsTransport) dialURL() string {
 		scheme = "wss"
 	}
 	u := url.URL{Scheme: scheme, Host: addr, Path: "/ws"}
+	q := url.Values{}
 	if t.cfg.Token != "" {
-		q := url.Values{}
 		q.Set("token", t.cfg.Token)
+	}
+	if t.cfg.ClientName != "" {
+		q.Set("client", t.cfg.ClientName)
+	}
+	if len(q) > 0 {
 		u.RawQuery = q.Encode()
 	}
 	return u.String()

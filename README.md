@@ -9,6 +9,7 @@ Go 实现的简易 Nacos：服务注册中心 + 配置中心。
 - [x] M3 Raft 集群 + 快照持久化 + 权限认证 + 灰度发布
 - [x] M4 配置历史/回滚 + SDK 鉴权与多地址 failover + `/metrics` 可观测 + ReadIndex 线性一致读
 - [x] M5 命名空间管理 + 订阅关系查询 + 配置导入导出 + 只读 Web 控制台（Vite+React+TS，embed 进单二进制）
+- [x] 控制台配置写操作：新建 / 编辑发布 / 删除 / 历史回滚（server 包同步按 handler 域拆分）
 - [x] M6 服务级元数据（protectThreshold 防雪崩）+ 权重热调 + 持久实例/服务端 TCP·HTTP 探测
 - [x] M7 TLS / 请求级 Trace / 每 IP 限流——三者均为契约化可替换（tlsconf.Source、tracing.Tracer、ratelimit.Limiter）
 - [x] M8 JWT 主动吊销（jti 黑名单 + 删除用户即失效水位）+ SDK 本地容灾快照（服务端全挂时的最后已知值兜底）
@@ -16,6 +17,8 @@ Go 实现的简易 Nacos：服务注册中心 + 配置中心。
 ## 快速开始
 
 ```bash
+go run . --port 8848 --data-dir ./data    # 免编译直起（等价 bin/mini-nacos server，参数透传）
+# 或
 make build
 ./bin/mini-nacos server --port 8848 --data-dir ./data
 ```
@@ -145,7 +148,7 @@ make accept-m2   # M2 验收：配置热更新推送→服务推送→重启自�
 make accept-m3   # M3 验收：三节点选举→Follower 转发→kill Leader 重选→追平→灰度
 ```
 
-### Web 控制台（M5，只读）
+### Web 控制台
 
 ```bash
 make build                      # dist 构建产物已随仓库提交，开箱即得控制台
@@ -154,6 +157,8 @@ make console && make build      # 改了前端后才需要（npm ci && npm run b
 open http://localhost:8848/     # 概览 / 服务实例 / 配置与历史 / 订阅关系 / 命名空间
 ```
 
+配置页支持**在线写操作**：新建配置、编辑发布（保存即新版本）、删除、历史版本一键回滚；
+其余页面（服务/订阅/命名空间）仍为只读，写操作继续走 CLI/API。
 `--auth on` 时页面自动跳登录（复用 `/v1/auth/login` 的 JWT）；开发模式进 `frontend/`
 执行 `npm run dev`（Vite :5173，代理到 8848）。
 

@@ -4,6 +4,9 @@
 
 | 版本 | 时间 | 修改人 | 修改简介 |
 |---|---|---|---|
+| v1.4 | 2026-10-16 | zelin | §13 Go SDK 镜像门面（Init/Get/Group/LoadAndListen/Holder/Services，语义与 §12 一致） |
+| v1.3 | 2026-10-16 | zelin | §12 扩充：内容级 get / ConfigGroup 分组门面 / ServiceDirectory 服务目录（傻瓜式二层） |
+| v1.2 | 2026-10-16 | zelin | 新增 §12 高级门面：MiniNacos 单例 + loadAndListen + ConfigHolder（傻瓜式层） |
 | v1.1 | 2026-10-16 | zelin | 新增 examples/java 四种接入方式示例（纯 Java ×2 / Boot / 纯 Spring），全部过真机联调 |
 | v1.0 | 2026-10-15 | zelin | 初版：功能对标清单、选型、包结构、线程模型、Spring 装配与测试策略 |
 
@@ -209,4 +212,118 @@ bean 销毁时自动调用 `MiniNacosClient.close()`（心跳停、尽力注销�
 - `Picker.pick()` 返回 `Optional<Instance>` 而非 `(Instance, bool)`。
 - 快照文件权限 0600 在支持 POSIX 的文件系统上尽力设置，Windows 退化为普通写。
 - 回调执行线程明确化为 session 分发线程（Go 为同一分发 goroutine，语义一致，这里只是把隐式约定写成文档）。
-- **一处有意修正**：Go 版 `Close` 先 `stopAllHeartbeats`（清空心跳表）再 `deregisterAll`（从空表快照），导致关闭时实际不注销任何实例；Java 版 `stopAllHeartbeats` 只停任务保留表项，`deregisterAll` 快照后真正逐实例 DELETE。
+- **一处有意修正**：Go 版 `Close` 先 `stopAllHeartbeats`（清空心跳表）再 `deregisterAll`（从空表快照），导致关闭时实际不注销任何实例；Java 版 `stopAllHeartbeats` 只停任务保留表项，`deregisterAll` 快照后真正逐实例 DELETE。（Go 侧同源缺陷已于 2026-10-16 同步修复，外部工程接入验证确认注销生效。）
+
+## 12. 高级门面：傻瓜式接入层（MiniNacos + ConfigHolder）
+
+进阶 API（ClientConfig/MiniNacosClient/Session）保持不动；在其上叠加一个静态门面，
+屏蔽"创建 client / listen 回调 / 线程语义 / 生命周期"全部细节，业务代码一行拿到热更新句柄。
+
+### 12.1 形状
+
+```java
+// 启动时一次（幂等规则：重复 init 抛 IllegalStateException；close 后可再次 init）
+MiniNacos.init(ClientConfig.builder().serverAddr("127.0.0.1:8848").build());
+// init 时自动注册 JVM shutdown hook 调 close（停心跳/尽力注销/flush 快照）
+
+ConfigHolder<AppConfig> holder = MiniNacos.loadAndListen("app.yaml", AppConfig.class);
+AppConfig cfg = holder.get();          // 任何时刻读最新值；首次成功加载前为 null
+AppConfig cfg2 = holder.getOrDefault(fallback);
+MiniNacos.client();                    // 逃生舱：返回底层 MiniNacosClient 走进阶 API
+MiniNacos.close();                     // 幂等
+```
+
+重载族（与 ConfigService 的空参补默认规则一致）：
+
+| 方法 | 语义 |
+|---|---|
+| `loadAndListen(dataId, Class<T>)` | JSON 反序列化（Json.MAPPER） |
+| `loadAndListen(ns, group, dataId, Class<T>)` | 同上，显式三元组 |
+| `loadAndListen(dataId, Function<String,T> decoder)` | 自定义解码（yaml/properties 由用户解析，SDK 不加依赖） |
+| `loadAndListen(dataId, Class<T>, Consumer<T> onChange)` | 每次成功替换后回调（分发线程上，勿阻塞） |
+
+### 12.2 ConfigHolder 语义（对应 Go 的指针更新）
+
+Go 靠指针换指向；Java 的等价物是**不可变对象 + 持有者间接层**：
+
+- holder 引用终身不变（= Go 指针的稳定地址）；
+- 内部 `AtomicReference<T>` 整体替换（= 换指向），T 必须按不可变设计（record / 全 final 字段）；
+- 推送/初始加载到达 → 解码成功 → 原子替换；**解码失败保留旧值并记 warn**（坏配置不清空线上配置）；
+- 读侧 `get()` 无锁，拿到的永远是完整一致的快照。
+
+### 12.3 loadAndListen 的取值顺序
+
+1. 先 `get()` HTTP 拉当前值（拉不到**不抛**：配置未发布/服务端暂不可达是常态，记 warn）；拉到且解码成功 → holder 置初值；
+2. 再挂 listen：容灾快照播种（FromCache）与服务端差异推送都会走同一条"解码→替换"路径；
+3. 仅 listen 发送失败（未开容灾且未连接）原样抛出。
+
+### 12.4 线程与生命周期
+
+- 解码与替换全部发生在 session 分发线程；onChange 回调同线程；
+- init 幂等性用 AtomicBoolean 守护；close 与 MiniNacosClient.close 同一编排；
+- Spring 场景仍建议直接用 Boot 自动装配（§8），本门面服务于纯 Java 应用。
+
+### 12.5 内容级傻瓜 get 与分组门面（v1.3）
+
+比 ConfigHolder 更进一步：调用方连 holder 都不用持有，按坐标直接取内容；
+SDK 内部维护 `(namespace, group, dataId) → ConfigHolder<String>` 注册表
+（ConcurrentHashMap.computeIfAbsent，首次访问时 load + listen，之后全走内存）。
+
+```java
+String content = MiniNacos.get("app.yaml");                    // 默认 ns + DEFAULT_GROUP
+String content = MiniNacos.get("prod", "PAY", "rate.yaml");     // 完整三元组
+
+ConfigGroup pay = MiniNacos.group("prod", "PAY");               // 分组门面（用户点名的"多设计一个类"）
+String rate = pay.get("rate.yaml");                             // 等价上一行；同注册表，无额外状态
+ConfigHolder<String> h = pay.holder("rate.yaml");               // 需要感知初值/null 时拿底层 holder
+```
+
+语义：
+
+- **首次** get：同步 HTTP load 一次（失败不抛，返回 null——等推送/快照兜底）并挂监听；之后 get 永远 O(1) 内存读，推送到达自动原子替换（String 整体替换，无解码环节，天然不可变）；
+- 首次成功加载前 get 返回 null（与服务端"配置尚未发布"的空值语义一致），需要默认值用 `pay.holder(id).getOrDefault(...)`；
+- 重复 get 同一坐标幂等复用；close 后 get 抛 IllegalStateException（先 init）。
+
+### 12.6 ServiceDirectory 服务目录（v1.3，与 12.5 对称的 Naming 傻瓜层）
+
+按服务名直接拿"当前实例列表 / 挑一个实例"，SDK 内部订阅一次并持续维护，
+实例增删、健康翻转、权重热调自动反映到后续调用：
+
+```java
+ServiceDirectory ns = MiniNacos.services();            // namespace 取 init 时 ClientConfig 的配置
+
+List<Instance> list = ns.instances("user-service");   // 缓存快照；首批推送前为空列表
+Optional<Instance> one = ns.pick("user-service");     // 按配置的策略（默认平滑 WRR）挑一个健康实例
+```
+
+实现为纯组合：内部 `Map<serviceName, Picker>`，首次访问经
+`client.naming().subscribe(serviceName, null)` 建订阅拿 Picker（DefaultNamingService
+已在推送回调里整体 replace），instances 即 `Picker.instances()`，pick 即 `Picker.pick()`
+（健康过滤 + 失败冷却语义全部继承）。不新增任何订阅机制。
+
+**不做 `services(namespace)` 重载**：底层 `naming().subscribe` 与 Go SDK 一致，
+订阅固定走 client 配置的 namespace（命名空间是 client 级隔离）；跨命名空间
+服务发现 = 每个 namespace 各 init 一个 client。12.5 的配置坐标在 holderOf 入口
+统一归一化（空 namespace → init 配置值、空 group → DEFAULT_GROUP），
+保证 `get("id")` 与 `get("public","DEFAULT_GROUP","id")` 命中同一缓存条目。
+
+## 13. Go SDK 镜像门面（v1.4）
+
+`sdk/mininacos` 提供与 §12 语义一致的傻瓜层（同一套设计，Go 惯用形），用法文档在
+docs/guide/sdk-go.md「快速接入」。API 映射：
+
+| 能力 | Java（§12） | Go |
+|---|---|---|
+| 单例初始化 | `MiniNacos.init(cfg)` | `mininacos.Init(addr, opts...) error` |
+| 释放 | `MiniNacos.close()` | `mininacos.Close()`（幂等；close 后可再 Init） |
+| 逃生舱 | `MiniNacos.client()` | `mininacos.FacadeClient() *Client` |
+| 内容级取值 | `get(dataId)` / `get(ns,group,dataId)` | `Get(dataID)` / `GetConfig(ns, group, dataID)` |
+| 分组门面 | `group(ns,group).get(id)` | `Group(ns, group).Get(id)` |
+| 托管热更新 | `loadAndListen(id, decoder)` | `LoadAndListen(dataID, decode func(string)(T,error)) (*Holder[T], error)` |
+| 持有者 | `ConfigHolder<T>.get/getOrDefault` | `Holder[T].Get()/GetOrDefault(def)`（atomic.Pointer 整体替换） |
+| 服务目录 | `services().instances/pick` | `Services().Instances(svc)` / `Pick(svc)`（ns 跟随 Init 配置） |
+
+语义不变量：内容级注册表（坐标归一化后 computeIfAbsent / sync.Map 等价物，首次
+访问 load+listen、之后纯内存、推送原子替换）；未发布时 Go 返回零值空串（与 Java 的
+null 对应，空串歧义用 Holder 消歧）；decode 失败保留旧值；`Services()` 不做显式
+namespace 重载（跨命名空间 = 多 client）；`Picker` 补导出 `Instances()` 快照方法。

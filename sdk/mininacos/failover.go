@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -50,7 +49,7 @@ type fileCacheStore struct {
 // 目录不存在时创建（0700：快照含配置内容，按敏感数据对待），失败仅记日志。
 func newFileCacheStore(dir string) *fileCacheStore {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		log.Printf("mininacos: failover cache mkdir %s: %v", dir, err)
+		logf("failover cache mkdir %s: %v", dir, err)
 	}
 	return &fileCacheStore{path: filepath.Join(dir, failoverFile)}
 }
@@ -60,13 +59,13 @@ func (f *fileCacheStore) Load() (session.Snapshot, bool) {
 	data, err := os.ReadFile(f.path)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			log.Printf("mininacos: failover cache read %s: %v", f.path, err)
+			logf("failover cache read %s: %v", f.path, err)
 		}
 		return session.Snapshot{}, false
 	}
 	var snap session.Snapshot
 	if err := json.Unmarshal(data, &snap); err != nil {
-		log.Printf("mininacos: failover cache %s corrupted, ignored: %v", f.path, err)
+		logf("failover cache %s corrupted, ignored: %v", f.path, err)
 		return session.Snapshot{}, false
 	}
 	return snap, true
@@ -118,16 +117,16 @@ func (f *fileCacheStore) flushLocked() {
 	f.dirty = false
 	data, err := json.Marshal(f.pending)
 	if err != nil {
-		log.Printf("mininacos: failover cache marshal: %v", err)
+		logf("failover cache marshal: %v", err)
 		return
 	}
 	tmp := f.path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		log.Printf("mininacos: failover cache write %s: %v", tmp, err)
+		logf("failover cache write %s: %v", tmp, err)
 		return
 	}
 	if err := os.Rename(tmp, f.path); err != nil {
-		log.Printf("mininacos: failover cache rename %s: %v", f.path, err)
+		logf("failover cache rename %s: %v", f.path, err)
 		_ = os.Remove(tmp)
 	}
 }

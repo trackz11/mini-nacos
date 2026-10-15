@@ -57,8 +57,9 @@ type serviceKey struct {
 }
 
 type configSub struct {
-	digest string // 本地已知内容指纹，push 到达时比对去重
-	cb     func(ContentEvent)
+	digest  string // 本地已知内容指纹，push 到达时比对去重
+	content string // 最近已知内容（推送 / SeedConfig 维护），LatestConfig 的数据源
+	cb      func(ContentEvent)
 }
 
 type serviceSub struct {
@@ -155,7 +156,11 @@ func (s *Session) SubscribeConfig(ns, group, dataID, localDigest string, cb func
 			Content: c.Content, Digest: c.Digest, FromCache: true,
 		}
 	}
-	s.configSubs[key] = &configSub{digest: localDigest, cb: cb}
+	sub := &configSub{digest: localDigest, cb: cb}
+	if cached != nil { // 快照内容一并作为本地已知值，LatestConfig 立即可命中
+		sub.content = cached.Content
+	}
+	s.configSubs[key] = sub
 	seq := s.nextSeqLocked()
 	s.mu.Unlock()
 
@@ -282,6 +287,7 @@ func (s *Session) onConfigPush(m transport.Message) {
 	if sub := s.configSubs[key]; sub != nil {
 		if sub.digest != d.Digest {
 			sub.digest = d.Digest
+			sub.content = d.Content // 与 digest 同步维护，LatestConfig 据此返回最新值
 			cb = sub.cb
 			ev = ContentEvent{
 				Namespace: d.Namespace, Group: d.Group, DataID: d.DataID,
@@ -328,6 +334,36 @@ func (s *Session) onServicePush(m transport.Message) {
 		cb(insts)
 	}
 	s.persistCache() // 容灾开启时落盘最新快照（实现内防抖）
+}
+
+// LatestConfig 返回该 dataId 当前已知的最新内容快照（订阅期间由推送与
+// SeedConfig 维护，重连不清空）。ok=false：未订阅或尚无已知内容，调用方应
+// 走 HTTP 拉取。缓存生命周期与订阅绑定（退订即失效），不会脱离推送长期陈旧。
+func (s *Session) LatestConfig(ns, group, dataID string) (content, digest string, ok bool) {
+	if group == "" {
+		group = DefaultGroup
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sub := s.configSubs[dataKey{ns, group, dataID}]
+	if sub == nil || (sub.content == "" && sub.digest == "") {
+		return "", "", false
+	}
+	return sub.content, sub.digest, true
+}
+
+// SeedConfig 把一次 HTTP 拉取结果播种进已存在的订阅条目（不触发回调、不发帧），
+// 之后的 LatestConfig 直接命中、推送 digest 去重也随之对齐。仅在条目尚无已知
+// 内容时写入，避免覆盖推送线程刚更新的更新值；未订阅该 dataId 时为空操作。
+func (s *Session) SeedConfig(ns, group, dataID, content, digest string) {
+	if group == "" {
+		group = DefaultGroup
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sub := s.configSubs[dataKey{ns, group, dataID}]; sub != nil && sub.content == "" && sub.digest == "" {
+		sub.content, sub.digest = content, digest
+	}
 }
 
 // ack 对 push 回确认帧：data 为 {"seq":<push 的 seq>}（本期仅统计，不重试）。

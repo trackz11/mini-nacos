@@ -37,8 +37,10 @@ func main() {
 }
 
 func run(addr, selfService, discoverService, dataID string, ttl time.Duration) error {
-	// 1. 建连：一条 WebSocket + 一个 HTTP 客户端
+	// 1. 建连：一条 WebSocket + 一个 HTTP 客户端；WithClientName 让服务端
+	//    推送日志能标识"推给了谁"（不传则回退用连接 ip:port）
 	client, err := mininacos.NewClient(addr,
+		mininacos.WithClientName(selfService),
 		mininacos.WithHeartbeatInterval(2*time.Second), // 演示用更密的心跳（默认 5s）
 		mininacos.WithBackoff(500*time.Millisecond, 3*time.Second))
 	if err != nil {

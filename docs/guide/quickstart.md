@@ -4,16 +4,20 @@
 
 | 版本 | 时间 | 修改人 | 修改简介 |
 |---|---|---|---|
+| v1.2 | 2026-10-16 | zelin | 控制台配置页开放写操作（新建/编辑发布/删除/回滚），更新描述 |
+| v1.1 | 2026-10-16 | zelin | 新增 `go run .` 免编译直起服务端（根 main 透传 server 子命令参数） |
 | v1.0 | 2026-10-15 | zelin | 初版 |
 
 ## 启动服务端
 
 ```bash
-make build                          # 产出 bin/mini-nacos（控制台已随仓库预构建并 embed）
+go run . --port 8848 --data-dir ./data   # 免编译直起（根 main，参数与 server 子命令一致）
+# 或编译后运行（控制台已随仓库预构建并 embed）
+make build
 ./bin/mini-nacos server --port 8848 --data-dir ./data
 ```
 
-打开 <http://localhost:8848/> 即是只读控制台（概览 / 服务 / 配置 / 订阅 / 命名空间）。`--auth=true` 启动时首次会在日志打印一次性 bootstrap token 用于创建首个 admin。
+打开 <http://localhost:8848/> 即是控制台（概览 / 服务 / 配置 / 订阅 / 命名空间）。配置页支持在线新建、编辑发布、删除与历史回滚，其余页面只读。`--auth=true` 启动时首次会在日志打印一次性 bootstrap token 用于创建首个 admin。
 
 ## 试一遍核心能力
 

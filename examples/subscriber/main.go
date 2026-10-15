@@ -26,15 +26,20 @@ func run() error {
 	addr := flag.String("addr", "127.0.0.1:8848", "server address")
 	dataID := flag.String("data-id", "app.yaml", "config data id to listen")
 	service := flag.String("service", "order-svc", "service to subscribe")
+	namespace := flag.String("namespace", "public", "config namespace")
+	group := flag.String("group", "DEFAULT_GROUP", "config group")
+	name := flag.String("name", "subscriber", "client identity shown in server push logs")
 	flag.Parse()
 
-	client, err := mininacos.NewClient(*addr)
+	client, err := mininacos.NewClient(*addr,
+		mininacos.WithNamespace(*namespace),
+		mininacos.WithClientName(*name))
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
 	defer client.Close()
 
-	if err := client.Config().Listen("public", "DEFAULT_GROUP", *dataID, func(e mininacos.ContentEvent) {
+	if err := client.Config().Listen(*namespace, *group, *dataID, func(e mininacos.ContentEvent) {
 		fmt.Printf("CONFIG %s digest=%s len=%d\n", e.DataID, e.Digest, len(e.Content))
 	}); err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -42,6 +47,9 @@ func run() error {
 
 	if _, err := client.Naming().Subscribe(context.Background(), *service, func(instances []mininacos.Instance) {
 		fmt.Printf("SERVICE %s count=%d\n", *service, len(instances))
+		if len(instances) > 0 {
+			fmt.Printf("data=%v\n", instances[0].Metadata)
+		}
 	}); err != nil {
 		return fmt.Errorf("subscribe: %w", err)
 	}

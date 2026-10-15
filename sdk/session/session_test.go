@@ -141,3 +141,59 @@ func TestSession_DigestDedup(t *testing.T) {
 
 	require.NoError(t, s.UnsubscribeConfig("public", "", "app.yaml")) // 空 group 归一化
 }
+
+// TestSession_LatestConfigAndSeed 本地内容缓存生命周期：未订阅不命中 →
+// 推送维护最新值 → SeedConfig 播种（不覆盖推送已更新的值）→ 退订即失效。
+func TestSession_LatestConfigAndSeed(t *testing.T) {
+	gw := &fakeGateway{}
+	addr := strings.TrimPrefix(gw.start(t).URL, "http://")
+
+	cfg := transport.DefaultWSConfig(addr)
+	cfg.PingPeriod = time.Minute
+	tp := transport.NewWS(cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.NoError(t, tp.Dial(ctx))
+	s := New(ctx, tp)
+
+	// 未订阅：不命中
+	_, _, ok := s.LatestConfig("public", "DEFAULT_GROUP", "app.yaml")
+	require.False(t, ok)
+
+	// 订阅后无已知内容：仍不命中（调用方应走 HTTP）
+	require.NoError(t, s.SubscribeConfig("public", "DEFAULT_GROUP", "app.yaml", "", func(e ContentEvent) {}))
+	_, _, ok = s.LatestConfig("public", "DEFAULT_GROUP", "app.yaml")
+	require.False(t, ok)
+
+	// SeedConfig 在监听中且无已知内容时播种（模拟一次 HTTP 拉取结果）
+	s.SeedConfig("public", "DEFAULT_GROUP", "app.yaml", "v1", "aaa111")
+	content, digest, ok := s.LatestConfig("public", "DEFAULT_GROUP", "app.yaml")
+	require.True(t, ok)
+	require.Equal(t, "v1", content)
+	require.Equal(t, "aaa111", digest)
+
+	// 推送到达：缓存随 digest 变化整体替换
+	gw.push(t, configPush("DEFAULT_GROUP", "app.yaml", "bbb222", "v2"))
+	eventually(t, func() bool {
+		c, _, ok := s.LatestConfig("public", "DEFAULT_GROUP", "app.yaml")
+		return ok && c == "v2"
+	})
+	content, digest, _ = s.LatestConfig("public", "DEFAULT_GROUP", "app.yaml")
+	require.Equal(t, "v2", content)
+	require.Equal(t, "bbb222", digest)
+
+	// SeedConfig 不覆盖推送已更新的已知值（防回退竞态）
+	s.SeedConfig("public", "DEFAULT_GROUP", "app.yaml", "v1", "aaa111")
+	content, _, _ = s.LatestConfig("public", "DEFAULT_GROUP", "app.yaml")
+	require.Equal(t, "v2", content)
+
+	// 未订阅的 dataId：SeedConfig 为空操作
+	s.SeedConfig("public", "DEFAULT_GROUP", "other.yaml", "x", "y")
+	_, _, ok = s.LatestConfig("public", "DEFAULT_GROUP", "other.yaml")
+	require.False(t, ok)
+
+	// 退订：缓存随订阅一起失效
+	require.NoError(t, s.UnsubscribeConfig("public", "", "app.yaml"))
+	_, _, ok = s.LatestConfig("public", "DEFAULT_GROUP", "app.yaml")
+	require.False(t, ok)
+}

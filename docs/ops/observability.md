@@ -4,6 +4,7 @@ metrics、trace、日志、状态自检，以及鉴权体系的日常运维（�
 
 | 版本 | 时间 | 修改人 | 修改简介 |
 |---|---|---|---|
+| v1.1 | 2026-10-16 | zelin | 控制台配置页支持写操作，更新图示 |
 | v1.0 | 2026-10-15 | zelin | 初版 |
 
 ## 观测面总览
@@ -13,7 +14,7 @@ flowchart LR
     S[mini-nacos 节点] -->|GET /metrics<br/>Prometheus 文本| P[Prometheus / Grafana]
     S -->|JSON 日志（含 trace_id）| L[日志采集]
     S -->|GET /v1/operator/status| O[探活/巡检脚本]
-    C[只读控制台 /] --> S
+    C[控制台 /（配置可编辑）] --> S
 ```
 
 ## 指标表（/metrics）
@@ -35,6 +36,14 @@ flowchart LR
 - JSON 到 stdout；每条 HTTP 访问日志含 `trace_id`、状态码、耗时、来源 IP。
 - `X-Trace-Id` 全链路透传：调用方带头 → 服务端沿用并回显响应头 → 写转发到 Leader 自动携带。排障时拿响应头里的 id 直接 grep 服务端日志。
 - Follower 上的业务 GET 返回 `X-Mini-Nacos-Read: local`——读到的是本地已应用状态（最终一致），需要强一致读时打 Leader。
+- 配置推送有独立事件日志 `config push`，回答"这次变更推给了谁"：
+
+```json
+{"time":"…","level":"INFO","msg":"config push","client":"order-svc","namespace":"public","group":"DEFAULT_GROUP","dataId":"app.yaml","digest":"sha256…","reason":"change"}
+```
+
+  - `client`：SDK 经 `WithClientName` 上报的服务名；未上报的连接回退为对端地址 `ip:port`。
+  - `reason`：`subscribe`（订阅应答补推）/ `change`（发布变更）/ `delete`（配置删除，内容与 digest 为空）。
 
 ## 排障入口
 

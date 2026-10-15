@@ -146,13 +146,14 @@ func (n *Naming) stopBeat(key beatKey) {
 	}
 }
 
-// stopAllHeartbeats 停止全部心跳（Close 时调用）。
+// stopAllHeartbeats 停止全部心跳但保留 beats 表项（Close 时调用）：
+// 注销清单由随后的 deregisterAll 从表中快照——若先清表再注销，
+// Close 将一个实例也注销不掉（Java SDK design-m9 §11 修正的同源缺陷）。
 func (n *Naming) stopAllHeartbeats() {
 	n.mu.Lock()
 	loops := make([]*beatLoop, 0, len(n.beats))
-	for k := range n.beats {
-		loops = append(loops, n.beats[k])
-		delete(n.beats, k)
+	for _, l := range n.beats {
+		loops = append(loops, l)
 	}
 	n.mu.Unlock()
 	for _, l := range loops {

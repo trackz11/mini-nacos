@@ -65,6 +65,15 @@ func (p *Picker) Pick() (Instance, bool) {
 	return cand[pickSmoothWRR(cand, p.current)], true
 }
 
+// Instances 返回当前实例列表快照（拷贝）。
+func (p *Picker) Instances() []Instance {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]Instance, len(p.insts))
+	copy(out, p.insts)
+	return out
+}
+
 // ReportFailure 标记实例失败：pickFailCooldown 内不参与 Pick。
 func (p *Picker) ReportFailure(inst Instance) {
 	p.mu.Lock()

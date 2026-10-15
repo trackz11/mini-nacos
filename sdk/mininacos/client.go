@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -51,6 +50,7 @@ type options struct {
 	backoffMax  time.Duration
 	picker      PickerStrategy
 	token       string
+	clientName  string
 	backups     []string
 	tlsCfg      *tls.Config
 	failoverDir string
@@ -83,6 +83,13 @@ func WithPickerStrategy(s PickerStrategy) Option {
 // WS 拨号 URL 追加 ?token=<token>。
 func WithToken(token string) Option {
 	return func(o *options) { o.token = token }
+}
+
+// WithClientName 设置连接身份（通常传使用方自己的服务名）：WS 拨号 URL 追加
+// ?client=<name>，服务端配置推送日志与订阅快照按它标识本连接；缺省不传，
+// 服务端回退用连接对端地址 ip:port 标识。
+func WithClientName(name string) Option {
+	return func(o *options) { o.clientName = name }
 }
 
 // WithBackupServers 设置备份服务地址（自动过滤空串）；当前地址请求失败时轮换重试。
@@ -133,6 +140,7 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 	cfg.BackoffMin, cfg.BackoffMax = o.backoffMin, o.backoffMax
 	cfg.Servers = pick
 	cfg.Token = o.token
+	cfg.ClientName = o.clientName
 	cfg.TLSClientConfig = o.tlsCfg
 
 	var failover *fileCacheStore
@@ -159,7 +167,7 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 		}
 		// 降级启动：订阅可先用快照最后已知值，首连由 retryLoop 后台退避重试，
 		// 成功后 OnReconnect 重放订阅、digest 差异补推自动追平（design-m8 §1.2）。
-		log.Printf("mininacos: dial ws %s failed, start degraded with failover cache: %v", addr, err)
+		logf("dial ws %s failed, start degraded with failover cache: %v", addr, err)
 	}
 
 	c := &Client{

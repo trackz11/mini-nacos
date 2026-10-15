@@ -571,3 +571,55 @@ details.gray-box .content-pre { margin-top: 10px; max-height: 220px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- 写操作扩展：新建/编辑发布/删除/回滚（2026-10 追加，不改既有类） ---------- */
+
+/* 确认对话框：浮层压在抽屉之上（overlay 60 / dialog 70 > drawer 50） */
+.modal-overlay { position: fixed; inset: 0; background: rgba(4, 8, 16, 0.6); backdrop-filter: blur(2px); z-index: 60; animation: fade var(--t); }
+
+.modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(440px, 92vw);
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  box-shadow: 0 30px 80px rgba(2, 6, 16, 0.7);
+  z-index: 70;
+  animation: modal-in 0.18s cubic-bezier(0.3, 1, 0.4, 1);
+}
+
+@keyframes modal-in { from { transform: translate(-50%, -47%); opacity: 0; } }
+
+.modal-title { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.modal-body { color: var(--muted); font-size: 13px; line-height: 1.7; word-break: break-all; }
+.modal-body .mono { color: var(--text); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+
+/* 按钮扩展：危险操作红、小号（表格行内）、工具栏右推 */
+.btn-danger { background: var(--red-bg); border-color: var(--red-border); color: var(--red); }
+.btn-danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.22); border-color: var(--red); color: var(--red); }
+.btn-sm { padding: 3px 10px; font-size: 12px; }
+.toolbar-end { margin-left: auto; }
+
+/* 抽屉内行内按钮组与表单排布 */
+.drawer-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+.drawer-actions-end { margin-top: 14px; }
+.form-stack { display: flex; flex-direction: column; gap: 13px; margin-top: 4px; }
+.input:disabled { opacity: 0.55; cursor: default; }
+
+/* 多行内容编辑：等宽终端风，与 content-pre 同语言 */
+.textarea {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* 行内成功提示 */
+.inline-ok { margin: 0 0 12px; color: var(--green); font-size: 13px; }

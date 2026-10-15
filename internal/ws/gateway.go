@@ -151,13 +151,15 @@ func (g *Gateway) Handler() http.Handler {
 		}
 		g.nextID++
 		c := &conn{
-			id:       fmt.Sprintf("c%d", g.nextID),
-			g:        g,
-			remoteIP: remoteIP(r),
-			out:      make(chan Message, outboundBuf),
-			done:     make(chan struct{}),
-			cfgKeys:  map[string]struct{}{},
-			svcKeys:  map[string]struct{}{},
+			id:         fmt.Sprintf("c%d", g.nextID),
+			g:          g,
+			client:     r.URL.Query().Get("client"), // SDK 上报的服务名，未上报为空串
+			remoteIP:   remoteIP(r),
+			remoteAddr: r.RemoteAddr,
+			out:        make(chan Message, outboundBuf),
+			done:       make(chan struct{}),
+			cfgKeys:    map[string]struct{}{},
+			svcKeys:    map[string]struct{}{},
 		}
 		g.conns[c.id] = c
 		g.setConnGaugeLocked()
@@ -222,7 +224,7 @@ func (g *Gateway) handleFrame(c *conn, m Message) {
 			if d.Digest != "" && d.Digest == digest {
 				c.send(okFrame(m.Seq, TypeConfigSubscribe))
 			} else {
-				c.send(configPushFrameFor(cfg, c.remoteIP))
+				g.pushConfigTo(c, cfg, "subscribe")
 			}
 		default: // 配置尚不存在：登记等待未来发布
 			c.send(okFrame(m.Seq, TypeConfigSubscribe))
@@ -273,6 +275,21 @@ func (g *Gateway) handleFrame(c *conn, m Message) {
 	default:
 		c.sendErr(m.Seq, 400, "unknown frame type "+m.Type)
 	}
+}
+
+// pushConfigTo 按该连接应得版本（灰度白名单）推送配置并记录日志：谁收到了什么配置。
+// reason 标记推送来源："subscribe"（订阅应答补推）/"change"（发布变更）/"delete"（配置删除）。
+// EffectiveFor 对零值 Config 返回空内容+空 digest，删除推送依赖此行为。
+func (g *Gateway) pushConfigTo(c *conn, cfg configsvc.Config, reason string) {
+	content, digest := configsvc.EffectiveFor(cfg, c.remoteIP)
+	c.send(configPushFrame(cfg.Namespace, cfg.Group, cfg.DataID, content, digest))
+	g.log.Info("config push",
+		slog.String("client", c.identity()),
+		slog.String("namespace", cfg.Namespace),
+		slog.String("group", cfg.Group),
+		slog.String("dataId", cfg.DataID),
+		slog.String("digest", digest),
+		slog.String("reason", reason))
 }
 
 // ---------- 订阅索引（g.mu 保护；conn.cfgKeys/svcKeys 仅在持 g.mu 时访问） ----------
@@ -351,11 +368,11 @@ func (g *Gateway) SubscriptionsSnapshot() any {
 	}
 }
 
-// clientViews 连接表 → 稳定排序的 [{id, remoteIP}] 视图。
+// clientViews 连接表 → 稳定排序的 [{id, client, remoteIP}] 视图。
 func clientViews(conns map[string]*conn) []map[string]any {
 	out := make([]map[string]any, 0, len(conns))
 	for _, c := range conns {
-		out = append(out, map[string]any{"id": c.id, "remoteIP": c.remoteIP})
+		out = append(out, map[string]any{"id": c.id, "client": c.identity(), "remoteIP": c.remoteIP})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i]["id"].(string) < out[j]["id"].(string)
@@ -420,14 +437,14 @@ func (g *Gateway) onConfigEvent(ev configsvc.ConfigChangedEvent) {
 
 	for _, c := range conns {
 		if ev.Digest == "" { // 删除：推空内容，客户端据此感知配置已删
-			c.send(configPushFrameFor(configsvc.Config{
+			g.pushConfigTo(c, configsvc.Config{
 				Namespace: ev.Namespace, Group: ev.Group, DataID: ev.DataID,
-			}, c.remoteIP))
+			}, "delete")
 			continue
 		}
 		if cfg, err := g.configs.Get(ev.Namespace, ev.Group, ev.DataID); err == nil {
 			// 灰度：白名单内连接推 beta、名单外推正式版（design-m3 §7）
-			c.send(configPushFrameFor(cfg, c.remoteIP))
+			g.pushConfigTo(c, cfg, "change")
 		}
 	}
 }
@@ -452,15 +469,25 @@ func (g *Gateway) onServiceEvent(ev naming.ChangeEvent) {
 // ---------- 连接 ----------
 
 type conn struct {
-	id        string
-	g         *Gateway
-	remoteIP  string                         // 灰度白名单判定（design-m3 §7）
-	ws        atomic.Pointer[websocket.Conn] // Handler 升级成功后 Store；Close 可与之并发
-	out       chan Message
-	done      chan struct{}
-	closeOnce sync.Once
-	cfgKeys   map[string]struct{} // g.mu 保护
-	svcKeys   map[string]struct{} // g.mu 保护
+	id         string
+	g          *Gateway
+	client     string                         // SDK 拨号 URL ?client= 上报的服务名；空串 = 未上报
+	remoteIP   string                         // 灰度白名单判定（design-m3 §7）
+	remoteAddr string                         // 完整对端地址 ip:port，未上报 client 时作为展示身份
+	ws         atomic.Pointer[websocket.Conn] // Handler 升级成功后 Store；Close 可与之并发
+	out        chan Message
+	done       chan struct{}
+	closeOnce  sync.Once
+	cfgKeys    map[string]struct{} // g.mu 保护
+	svcKeys    map[string]struct{} // g.mu 保护
+}
+
+// identity 连接的展示身份：SDK 上报的服务名优先，未上报回退对端地址 ip:port。
+func (c *conn) identity() string {
+	if c.client != "" {
+		return c.client
+	}
+	return c.remoteAddr
 }
 
 func (c *conn) readPump() {
@@ -521,7 +548,8 @@ func (c *conn) send(m Message) {
 	select {
 	case c.out <- m:
 	default:
-		c.g.log.Warn("slow consumer, dropping connection", slog.String("conn", c.id))
+		c.g.log.Warn("slow consumer, dropping connection",
+			slog.String("conn", c.id), slog.String("client", c.identity()))
 		metrics.Default.Add("mini_nacos_ws_slow_consumer_drops_total", 1, nil)
 		c.shutdown()
 	}
@@ -549,11 +577,10 @@ func okFrame(seq uint64, echoType string) Message {
 	return Message{Type: TypeSubscribeOK, Seq: seq, Data: data}
 }
 
-// configPushFrameFor 构造按连接来源 IP 应得版本的推送帧（灰度白名单判定）。
-func configPushFrameFor(cfg configsvc.Config, remoteIP string) Message {
-	content, digest := configsvc.EffectiveFor(cfg, remoteIP)
+// configPushFrame 构造配置推送帧；content/digest 已由调用方按灰度白名单选定。
+func configPushFrame(ns, group, dataID, content, digest string) Message {
 	data, _ := json.Marshal(configPushData{
-		Namespace: cfg.Namespace, Group: cfg.Group, DataID: cfg.DataID,
+		Namespace: ns, Group: group, DataID: dataID,
 		Digest: digest, Content: content,
 	})
 	return Message{Type: TypeConfigPush, Data: data}

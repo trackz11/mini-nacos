@@ -13,6 +13,15 @@ func Execute() error {
 	return NewRootCmd().Execute()
 }
 
+// ExecuteServer 以 server 为缺省子命令运行 CLI：仓库根 main（go run .）直起服务时用。
+// 参数原样透传给 server 子命令（--port/--data-dir/--cluster/--auth/--tls…），
+// 等价 ./bin/mini-nacos server；完整 CLI 子命令族仍走编译出的二进制。
+func ExecuteServer(args []string) error {
+	root := NewRootCmd()
+	root.SetArgs(append([]string{"server"}, args...))
+	return root.Execute()
+}
+
 // NewRootCmd 组装根命令及其子命令（user 子命令随 M3 交付）。
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{

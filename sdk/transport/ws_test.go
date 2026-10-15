@@ -140,6 +140,40 @@ func TestTransport_TokenQuery(t *testing.T) {
 	}
 }
 
+// TestTransport_ClientQuery ClientName 非空时拨号 URL 应携带 ?client= 查询参数
+// （与 Token 可同时存在）。
+func TestTransport_ClientQuery(t *testing.T) {
+	queries := make(chan string, 1)
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		queries <- "client=" + q.Get("client") + ",token=" + q.Get("token")
+		c, err := up.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		for { // 保持连接
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	cfg := DefaultWSConfig(strings.TrimPrefix(srv.URL, "http://"))
+	cfg.Token = "t123"
+	cfg.ClientName = "order-svc"
+	cfg.PingPeriod = time.Minute // 测试内不做保活，避免空闲误判
+
+	require.NoError(t, NewWS(cfg).Dial(context.Background()))
+	select {
+	case got := <-queries:
+		require.Equal(t, "client=order-svc,token=t123", got)
+	case <-time.After(3 * time.Second):
+		t.Fatal("client query not received within 3s")
+	}
+}
+
 // TestTransport_DialFailover 首地址不可达时应换下一个地址建连，成功后粘住。
 func TestTransport_DialFailover(t *testing.T) {
 	// 先占一个端口再释放，得到一个确定性的「死地址」

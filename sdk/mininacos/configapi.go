@@ -20,14 +20,22 @@ type ConfigAPI struct {
 	c *Client
 }
 
-// Get 走 HTTP 单次拉取配置；namespace/group 传空时用缺省值
-// （客户端缺省 namespace / DEFAULT_GROUP）。
+// Get 取配置：监听中的 dataId 直接返回会话层本地缓存（由推送维护，零 HTTP，
+// 灰度白名单内连接拿到的是 beta 内容，与推送一致）；未监听或尚无已知内容时走
+// HTTP 单次拉取——拉取成功且恰处于监听中会把结果播种进会话缓存，之后的 Get
+// 不再发请求。namespace/group 传空时用缺省值（客户端缺省 namespace / DEFAULT_GROUP）。
 func (a *ConfigAPI) Get(ctx context.Context, namespace, group, dataID string) (Config, error) {
 	if namespace == "" {
 		namespace = a.c.opts.namespace
 	}
 	if group == "" {
 		group = "DEFAULT_GROUP"
+	}
+	if content, digest, ok := a.c.sess.LatestConfig(namespace, group, dataID); ok {
+		return Config{
+			Namespace: namespace, Group: group, DataID: dataID,
+			Content: content, Digest: digest,
+		}, nil
 	}
 	q := url.Values{}
 	q.Set("namespace", namespace)
@@ -37,6 +45,7 @@ func (a *ConfigAPI) Get(ctx context.Context, namespace, group, dataID string) (C
 	if err := a.c.getJSON(ctx, "/v1/cs/config?"+q.Encode(), &cfg); err != nil {
 		return Config{}, err
 	}
+	a.c.sess.SeedConfig(namespace, group, dataID, cfg.Content, cfg.Digest)
 	return cfg, nil
 }
 

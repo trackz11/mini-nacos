@@ -1,12 +1,14 @@
 package ws
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,7 +32,13 @@ func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Disca
 // newStack 组装最小生产形态：naming + configsvc（各自接 fakeCons）+ 网关，返回 ws://…/ws 地址。
 func newStack(t *testing.T) (*Gateway, *naming.Service, *configsvc.Service, string) {
 	t.Helper()
-	log := discardLogger()
+	return newStackWithLogger(t, discardLogger())
+}
+
+// newStackWithLogger 同 newStack，但允许注入 logger（供断言日志的测试捕获推送记录）。
+func newStackWithLogger(t *testing.T, logger *slog.Logger) (*Gateway, *naming.Service, *configsvc.Service, string) {
+	t.Helper()
+	log := logger
 	hb := config.HeartbeatConfig{LeaseTTL: time.Hour, EvictAfter: time.Hour, CheckEvery: time.Hour}
 	nSvc := naming.New(hb, nil, log)
 	nSvc.BindConsensus(&fakeCons{sm: nSvc})
@@ -47,6 +55,15 @@ func newStack(t *testing.T) (*Gateway, *naming.Service, *configsvc.Service, stri
 
 func dial(t *testing.T, wsURL string) *websocket.Conn {
 	t.Helper()
+	return dialQuery(t, wsURL, "")
+}
+
+// dialQuery 拨号时附带 URL query 串（如 "client=order-svc"），空串则不带 query。
+func dialQuery(t *testing.T, wsURL, query string) *websocket.Conn {
+	t.Helper()
+	if query != "" {
+		wsURL += "?" + query
+	}
 	c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
@@ -239,4 +256,93 @@ func TestWS_GrayPushByWhitelist(t *testing.T) {
 	cfg, err := cSvc.Get(key.Namespace, key.Group, key.DataID)
 	require.NoError(t, err)
 	require.Nil(t, cfg.Gray)
+}
+
+// syncBuffer 互斥保护的缓冲：TextHandler 会从多个 goroutine 并发写入（推送来自各连接的 pump）。
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestWS_ClientIdentityPushLog 推送日志能看出"推给了谁、推了什么配置"：client / dataId / reason。
+func TestWS_ClientIdentityPushLog(t *testing.T) {
+	var sb syncBuffer
+	_, _, cSvc, wsURL := newStackWithLogger(t, slog.New(slog.NewTextHandler(&sb, nil)))
+	ctx := context.Background()
+
+	require.NoError(t, cSvc.Publish(ctx, configsvc.PublishInput{
+		Namespace: "public", Group: "DEFAULT_GROUP", DataID: "app.yaml", Content: "v1", Format: "yaml",
+	}))
+	c := dialQuery(t, wsURL, "client=order-svc")
+
+	// 空 digest 订阅 → 立即补推（reason=subscribe）
+	sendFrame(t, c, Message{Type: TypeConfigSubscribe, Seq: 1, Data: mustJSON(t, configSubData{
+		Namespace: "public", Group: "DEFAULT_GROUP", DataID: "app.yaml",
+	})})
+	push := mustData[configPushData](t, recvType(t, c, TypeConfigPush))
+	require.Equal(t, "v1", push.Content)
+
+	// 发布 v2 → 变更推送（reason=change）
+	require.NoError(t, cSvc.Publish(ctx, configsvc.PublishInput{
+		Namespace: "public", Group: "DEFAULT_GROUP", DataID: "app.yaml", Content: "v2", Format: "yaml",
+	}))
+	push = mustData[configPushData](t, recvType(t, c, TypeConfigPush))
+	require.Equal(t, "v2", push.Content)
+
+	// 日志在帧到达客户端后瞬间写入，用 Eventually 等齐，Contains 与字段顺序无关
+	require.Eventually(t, func() bool {
+		logs := sb.String()
+		return strings.Contains(logs, `msg="config push"`) &&
+			strings.Contains(logs, "client=order-svc") &&
+			strings.Contains(logs, "dataId=app.yaml") &&
+			strings.Contains(logs, "reason=subscribe") &&
+			strings.Contains(logs, "reason=change")
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// 未上报 client 的连接：身份回退为本机回环地址 ip:port
+	c2 := dial(t, wsURL)
+	sendFrame(t, c2, Message{Type: TypeConfigSubscribe, Seq: 1, Data: mustJSON(t, configSubData{
+		Namespace: "public", Group: "DEFAULT_GROUP", DataID: "app.yaml",
+	})})
+	push = mustData[configPushData](t, recvType(t, c2, TypeConfigPush))
+	require.Equal(t, "v2", push.Content)
+	require.Eventually(t, func() bool {
+		return strings.Contains(sb.String(), "client=127.0.0.1:")
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+// TestWS_SnapshotClientField 订阅快照的 clients 视图携带 client 身份字段。
+func TestWS_SnapshotClientField(t *testing.T) {
+	g, _, cSvc, wsURL := newStack(t)
+	ctx := context.Background()
+	require.NoError(t, cSvc.Publish(ctx, configsvc.PublishInput{
+		Namespace: "public", Group: "DEFAULT_GROUP", DataID: "app.yaml", Content: "v1", Format: "yaml",
+	}))
+	c := dialQuery(t, wsURL, "client=svc-a")
+	sendFrame(t, c, Message{Type: TypeConfigSubscribe, Seq: 1, Data: mustJSON(t, configSubData{
+		Namespace: "public", Group: "DEFAULT_GROUP", DataID: "app.yaml",
+	})})
+	recvType(t, c, TypeConfigPush) // 收到推送即订阅已登记，快照稳定
+
+	snap, ok := g.SubscriptionsSnapshot().(map[string]any)
+	require.True(t, ok)
+	cfgs, ok := snap["configs"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, cfgs, 1)
+	clients, ok := cfgs[0]["clients"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, clients, 1)
+	require.Equal(t, "svc-a", clients[0]["client"])
 }

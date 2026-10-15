@@ -103,6 +103,10 @@ export function apiPost<T>(path: string, body?: unknown): Promise<T> {
   });
 }
 
+export function apiDelete<T>(path: string): Promise<T> {
+  return request<T>(path, { method: "DELETE" });
+}
+
 // 登录例外：401 不跳转，交给登录页展示错误。
 export function apiLogin(username: string, password: string): Promise<LoginResp> {
   return request("/v1/auth/login", {
