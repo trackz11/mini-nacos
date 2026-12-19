@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/config"
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/config"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 // fakeCons 记录 Propose 的命令并同步应用回状态机，模拟「提交即应用」的服务态路径。

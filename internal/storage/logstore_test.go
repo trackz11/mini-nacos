@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 func cmd(t string) consensus.Command {

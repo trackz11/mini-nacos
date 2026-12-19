@@ -12,7 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	mininacos "github.com/zelinw/mini-nacos/sdk/mininacos"
+	mininacos "github.com/trackz11/mini-nacos/sdk/mininacos"
 )
 
 func main() {

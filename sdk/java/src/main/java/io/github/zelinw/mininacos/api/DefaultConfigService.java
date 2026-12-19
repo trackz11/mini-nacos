@@ -1,6 +1,7 @@
 package io.github.zelinw.mininacos.api;
 
 import io.github.zelinw.mininacos.ClientConfig;
+import io.github.zelinw.mininacos.ConfigChangeLog;
 import io.github.zelinw.mininacos.session.ContentEvent;
 import io.github.zelinw.mininacos.session.Session;
 
@@ -17,11 +18,19 @@ public final class DefaultConfigService implements ConfigService {
     private final ClientConfig config;
     private final HttpApi http;
     private final Session session;
+    /** 配置对比日志；null = 未启用（独立构造该服务的单测）。 */
+    private final ConfigChangeLog changeLog;
 
     public DefaultConfigService(ClientConfig config, HttpApi http, Session session) {
+        this(config, http, session, null);
+    }
+
+    public DefaultConfigService(ClientConfig config, HttpApi http, Session session,
+                                ConfigChangeLog changeLog) {
         this.config = config;
         this.http = http;
         this.session = session;
+        this.changeLog = changeLog;
     }
 
     @Override
@@ -33,7 +42,11 @@ public final class DefaultConfigService implements ConfigService {
                 + "?namespace=" + encode(ns)
                 + "&group=" + encode(g)
                 + "&dataId=" + encode(dataId);
-        return http.get(path, Config.class);
+        Config cfg = http.get(path, Config.class);
+        if (changeLog != null) {
+            changeLog.record("pull", ns, g, dataId, cfg.content, cfg.digest);
+        }
+        return cfg;
     }
 
     @Override

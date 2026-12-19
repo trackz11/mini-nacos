@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/sdk/session"
+	"github.com/trackz11/mini-nacos/sdk/session"
 )
 
 func TestPicker_WeightedRR(t *testing.T) {

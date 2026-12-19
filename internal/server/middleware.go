@@ -16,11 +16,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/authsvc"
-	"github.com/zelinw/mini-nacos/internal/consensus"
-	"github.com/zelinw/mini-nacos/internal/metrics"
-	"github.com/zelinw/mini-nacos/internal/ratelimit"
-	"github.com/zelinw/mini-nacos/internal/tracing"
+	"github.com/trackz11/mini-nacos/internal/authsvc"
+	"github.com/trackz11/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/metrics"
+	"github.com/trackz11/mini-nacos/internal/ratelimit"
+	"github.com/trackz11/mini-nacos/internal/tracing"
 )
 
 // forwardedHeader 防转发回环的内部标记（design-m3 §5）

@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 // implicitNS 隐式命名空间 ID：不进状态机，恒存在且不可增删。

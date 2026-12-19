@@ -14,7 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/sdk/transport"
+	"github.com/trackz11/mini-nacos/sdk/transport"
 )
 
 // fakeGateway 最小 WS 网关：记录连接、订阅帧与 ack 数，可按需向最后一条连接推帧。
@@ -196,4 +196,27 @@ func TestSession_LatestConfigAndSeed(t *testing.T) {
 	require.NoError(t, s.UnsubscribeConfig("public", "", "app.yaml"))
 	_, _, ok = s.LatestConfig("public", "DEFAULT_GROUP", "app.yaml")
 	require.False(t, ok)
+}
+
+// TestSession_ConfigPushHook 推送钩子只在 digest 变化的推送被接受时触发。
+func TestSession_ConfigPushHook(t *testing.T) {
+	gw := &fakeGateway{}
+	addr := strings.TrimPrefix(gw.start(t).URL, "http://")
+
+	cfg := transport.DefaultWSConfig(addr)
+	cfg.PingPeriod = time.Minute
+	tp := transport.NewWS(cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.NoError(t, tp.Dial(ctx))
+
+	var hookCalls atomic.Int32
+	s := New(ctx, tp, WithConfigPushHook(func(e ContentEvent) { hookCalls.Add(1) }))
+	require.NoError(t, s.SubscribeConfig("public", "DEFAULT_GROUP", "app.yaml", "", func(e ContentEvent) {}))
+	eventually(t, func() bool { return gw.subCount() >= 1 })
+
+	gw.push(t, configPush("DEFAULT_GROUP", "app.yaml", "aaa", "v1"))
+	gw.push(t, configPush("DEFAULT_GROUP", "app.yaml", "aaa", "v1"))
+	gw.push(t, configPush("DEFAULT_GROUP", "app.yaml", "bbb", "v2"))
+	eventually(t, func() bool { return hookCalls.Load() == 2 })
 }

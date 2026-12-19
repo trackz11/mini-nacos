@@ -15,7 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/sdk/session"
+	"github.com/trackz11/mini-nacos/sdk/session"
 )
 
 // fakeFacadeServer 门面测试用最小服务端：多坐标配置（REST GET 返回当前值，

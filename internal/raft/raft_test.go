@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/internal/consensus"
-	"github.com/zelinw/mini-nacos/internal/storage"
+	"github.com/trackz11/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/storage"
 )
 
 // ---------- 内存传输（同步直连，可模拟节点不可用） ----------

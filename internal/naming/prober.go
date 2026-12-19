@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 // 探测参数默认值（design-m6 §2.2/§2.3）。

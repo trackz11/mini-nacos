@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/sdk/transport"
+	"github.com/trackz11/mini-nacos/sdk/transport"
 )
 
 // stubTransport 不建真连接的传输桩：记录发出的帧，可手工注入入站帧（design-m8 §1.4）。

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/consensus"
-	"github.com/zelinw/mini-nacos/internal/storage"
+	"github.com/trackz11/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/storage"
 )
 
 // State Raft 角色。

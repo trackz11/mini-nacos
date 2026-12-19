@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/config"
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/config"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 // leaseManager 心跳租约。lastBeat 是运行态：不进 WAL、重启从 now 重建

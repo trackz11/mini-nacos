@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/authsvc"
-	"github.com/zelinw/mini-nacos/internal/configsvc"
-	"github.com/zelinw/mini-nacos/internal/naming"
-	"github.com/zelinw/mini-nacos/internal/nssvc"
+	"github.com/trackz11/mini-nacos/internal/authsvc"
+	"github.com/trackz11/mini-nacos/internal/configsvc"
+	"github.com/trackz11/mini-nacos/internal/naming"
+	"github.com/trackz11/mini-nacos/internal/nssvc"
 )
 
 // ---------- 命名空间管理（M5，design-m5 §1） ----------

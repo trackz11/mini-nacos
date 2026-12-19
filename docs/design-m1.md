@@ -31,7 +31,7 @@
 | bcrypt | x/crypto/bcrypt（M3 引入） | 标准选择 | — |
 
 ```bash
-git init && go mod init github.com/zelinw/mini-nacos   # module 路径按实际仓库调整
+git init && go mod init github.com/trackz11/mini-nacos   # module 路径按实际仓库调整
 go get github.com/spf13/cobra@latest
 go get github.com/stretchr/testify@latest
 ```

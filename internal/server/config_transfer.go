@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/configsvc"
+	"github.com/trackz11/mini-nacos/internal/configsvc"
 )
 
 // ---------- 配置导入导出（M5，design-m5 §2.2；强制单命名空间，对齐鉴权粒度） ----------

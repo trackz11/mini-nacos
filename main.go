@@ -6,7 +6,7 @@ package main
 import (
 	"os"
 
-	"github.com/zelinw/mini-nacos/internal/cmd"
+	"github.com/trackz11/mini-nacos/internal/cmd"
 )
 
 func main() {

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 // serviceMeta 服务元信息：随首个实例注册自动创建，最后一个实例移除时删除。

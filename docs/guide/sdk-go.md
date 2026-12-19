@@ -48,7 +48,7 @@ flowchart LR
 
 ## 第一步：把 SDK 引进你的工程
 
-SDK 尚未发到公共 module 代理，用 `replace` 指向本仓库的本地克隆（团队共用时推到 git 仓库打 tag，之后去掉 replace 直接 `require github.com/zelinw/mini-nacos <tag>` 即可）：
+SDK 尚未发到公共 module 代理，用 `replace` 指向本仓库的本地克隆（团队共用时推到 git 仓库打 tag，之后去掉 replace 直接 `require github.com/trackz11/mini-nacos <tag>` 即可）：
 
 ```bash
 mkdir myapp && cd myapp
@@ -58,8 +58,8 @@ go mod init example.com/myapp
 go.mod 里加两行：
 
 ```text
-require github.com/zelinw/mini-nacos v0.0.0
-replace github.com/zelinw/mini-nacos => /path/to/mini-nacos   # 你的本地克隆路径
+require github.com/trackz11/mini-nacos v0.0.0
+replace github.com/trackz11/mini-nacos => /path/to/mini-nacos   # 你的本地克隆路径
 ```
 
 拉依赖：
@@ -114,7 +114,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zelinw/mini-nacos/sdk/mininacos"
+	"github.com/trackz11/mini-nacos/sdk/mininacos"
 )
 
 func main() {

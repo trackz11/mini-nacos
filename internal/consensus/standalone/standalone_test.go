@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/internal/consensus"
-	"github.com/zelinw/mini-nacos/internal/storage"
+	"github.com/trackz11/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/storage"
 )
 
 // fakeSM 记录到达的命令序列；实现 BeginReplay/EndReplay 以验证重放钩子被探测。

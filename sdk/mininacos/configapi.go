@@ -45,6 +45,7 @@ func (a *ConfigAPI) Get(ctx context.Context, namespace, group, dataID string) (C
 	if err := a.c.getJSON(ctx, "/v1/cs/config?"+q.Encode(), &cfg); err != nil {
 		return Config{}, err
 	}
+	a.c.changeLog.record("pull", namespace, group, dataID, cfg.Content, cfg.Digest)
 	a.c.sess.SeedConfig(namespace, group, dataID, cfg.Content, cfg.Digest)
 	return cfg, nil
 }

@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/internal/config"
+	"github.com/trackz11/mini-nacos/internal/config"
 )
 
 // TestM3_ThreeNodeFullStack 三节点真 HTTP 全栈（design-m3 §12）：

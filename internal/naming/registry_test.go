@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/zelinw/mini-nacos/internal/config"
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/config"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 // 巡检不干扰矩阵测试：TTL 拉到小时级且不 Start。

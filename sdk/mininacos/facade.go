@@ -20,7 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/zelinw/mini-nacos/sdk/session"
+	"github.com/trackz11/mini-nacos/sdk/session"
 )
 
 var (

@@ -1,0 +1,10 @@
+.git
+**/.mimosa
+**/.idea
+**/.DS_Store
+*.log
+bin
+data
+facade-demo
+frontend/node_modules
+**/target

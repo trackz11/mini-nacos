@@ -13,14 +13,14 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/zelinw/mini-nacos/internal/authsvc"
-	"github.com/zelinw/mini-nacos/internal/configsvc"
-	"github.com/zelinw/mini-nacos/internal/consensus"
-	"github.com/zelinw/mini-nacos/internal/metrics"
-	"github.com/zelinw/mini-nacos/internal/naming"
-	"github.com/zelinw/mini-nacos/internal/nssvc"
-	"github.com/zelinw/mini-nacos/internal/ratelimit"
-	"github.com/zelinw/mini-nacos/internal/tracing"
+	"github.com/trackz11/mini-nacos/internal/authsvc"
+	"github.com/trackz11/mini-nacos/internal/configsvc"
+	"github.com/trackz11/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/metrics"
+	"github.com/trackz11/mini-nacos/internal/naming"
+	"github.com/trackz11/mini-nacos/internal/nssvc"
+	"github.com/trackz11/mini-nacos/internal/ratelimit"
+	"github.com/trackz11/mini-nacos/internal/tracing"
 )
 
 // maxBodySize 单请求体上限 64KB（§8）。

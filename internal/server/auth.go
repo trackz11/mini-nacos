@@ -5,7 +5,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/zelinw/mini-nacos/internal/authsvc"
+	"github.com/trackz11/mini-nacos/internal/authsvc"
 )
 
 // ---------- auth handler（design-m3 §6） ----------

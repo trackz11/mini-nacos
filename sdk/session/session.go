@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zelinw/mini-nacos/sdk/transport"
+	"github.com/trackz11/mini-nacos/sdk/transport"
 )
 
 // DefaultGroup 未显式指定 group 时的缺省值（与服务端一致）。
@@ -34,6 +34,12 @@ type ContentEvent struct {
 	// FromCache true 表示内容来自本地容灾快照（最后已知值）而非服务端在线推送
 	// （design-m8 §1.3），应用可据此区分降级兜底与真实变更。
 	FromCache bool
+}
+
+// WithConfigPushHook 注册配置推送钩子：仅当推送因 digest 变化被会话层接受时，
+// 在订阅回调之外调用（用于 SDK 上层输出拉取/推送对比日志等观测，勿阻塞）。
+func WithConfigPushHook(hook func(ContentEvent)) Option {
+	return func(o *sessionOptions) { o.pushHook = hook }
 }
 
 // Instance 与服务端 REST /v1/ns/instance/list 的实例 DTO 完全同形（§6.1）。
@@ -68,8 +74,9 @@ type serviceSub struct {
 
 // Session 传输之上的会话层：维护订阅表，消费推送帧，分发回调，重连后重放订阅。
 type Session struct {
-	tp    transport.Transport
-	cache CacheStore // 容灾快照存取；nil = 未开启内容缓存（design-m8 §1.3）
+	tp       transport.Transport
+	cache    CacheStore // 容灾快照存取；nil = 未开启内容缓存（design-m8 §1.3）
+	pushHook func(ContentEvent)
 
 	mu           sync.Mutex
 	configSubs   map[dataKey]*configSub
@@ -94,6 +101,7 @@ func New(ctx context.Context, tp transport.Transport, opts ...Option) *Session {
 	s := &Session{
 		tp:           tp,
 		cache:        o.cache,
+		pushHook:     o.pushHook,
 		configSubs:   make(map[dataKey]*configSub),
 		serviceSubs:  make(map[serviceKey]*serviceSub),
 		serviceCache: make(map[serviceKey][]Instance),
@@ -283,6 +291,7 @@ func (s *Session) onConfigPush(m transport.Message) {
 
 	var cb func(ContentEvent)
 	var ev ContentEvent
+	changed := false
 	s.mu.Lock()
 	if sub := s.configSubs[key]; sub != nil {
 		if sub.digest != d.Digest {
@@ -293,6 +302,7 @@ func (s *Session) onConfigPush(m transport.Message) {
 				Namespace: d.Namespace, Group: d.Group, DataID: d.DataID,
 				Content: d.Content, Digest: d.Digest,
 			}
+			changed = true
 			if s.cache != nil { // 容灾开启：额外缓存全量内容（默认只存 digest，省内存不变）
 				s.contentCache[key] = CachedConfig{
 					Namespace: d.Namespace, Group: d.Group, DataID: d.DataID,
@@ -303,6 +313,9 @@ func (s *Session) onConfigPush(m transport.Message) {
 	}
 	s.mu.Unlock()
 
+	if changed && s.pushHook != nil {
+		s.pushHook(ev) // 钩子在锁外执行（SDK 上层据此输出对比日志）
+	}
 	if cb != nil {
 		cb(ev) // 回调在锁外执行
 	}

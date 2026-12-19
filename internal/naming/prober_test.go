@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 // deadPort 返回一个已关闭的监听端口：对它发起 TCP 连接必然被拒（ECONNREFUSED）。

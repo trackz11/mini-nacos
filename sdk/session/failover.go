@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/zelinw/mini-nacos/sdk/transport"
+	"github.com/trackz11/mini-nacos/sdk/transport"
 )
 
 // CacheStore 容灾快照存取契约：实现负责持久化与加载（design-m8 §1.2）。
@@ -45,7 +45,8 @@ type Snapshot struct {
 type Option func(*sessionOptions)
 
 type sessionOptions struct {
-	cache CacheStore
+	cache    CacheStore
+	pushHook func(ContentEvent)
 }
 
 // WithCacheStore 开启内容缓存并挂接容灾快照存取（design-m8 §1）。

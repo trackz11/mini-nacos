@@ -15,10 +15,10 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/internal/config"
-	"github.com/zelinw/mini-nacos/internal/configsvc"
-	"github.com/zelinw/mini-nacos/internal/consensus"
-	"github.com/zelinw/mini-nacos/internal/naming"
+	"github.com/trackz11/mini-nacos/internal/config"
+	"github.com/trackz11/mini-nacos/internal/configsvc"
+	"github.com/trackz11/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/naming"
 )
 
 type fakeCons struct{ sm consensus.StateMachine }

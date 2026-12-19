@@ -1,4 +1,4 @@
-module github.com/zelinw/mini-nacos
+module github.com/trackz11/mini-nacos
 
 go 1.26.0
 

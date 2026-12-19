@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/zelinw/mini-nacos/internal/consensus"
-	"github.com/zelinw/mini-nacos/internal/storage"
+	"github.com/trackz11/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/storage"
 )
 
 // Standalone 单机一致性实现；一把 mu 串行化全部写路径（§7.6 单写者）。

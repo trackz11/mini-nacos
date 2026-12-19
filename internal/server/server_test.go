@@ -18,14 +18,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/zelinw/mini-nacos/internal/authsvc"
-	"github.com/zelinw/mini-nacos/internal/config"
-	"github.com/zelinw/mini-nacos/internal/configsvc"
-	"github.com/zelinw/mini-nacos/internal/consensus"
-	"github.com/zelinw/mini-nacos/internal/metrics"
-	"github.com/zelinw/mini-nacos/internal/naming"
-	"github.com/zelinw/mini-nacos/internal/nssvc"
-	"github.com/zelinw/mini-nacos/internal/tracing"
+	"github.com/trackz11/mini-nacos/internal/authsvc"
+	"github.com/trackz11/mini-nacos/internal/config"
+	"github.com/trackz11/mini-nacos/internal/configsvc"
+	"github.com/trackz11/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/metrics"
+	"github.com/trackz11/mini-nacos/internal/naming"
+	"github.com/trackz11/mini-nacos/internal/nssvc"
+	"github.com/trackz11/mini-nacos/internal/tracing"
 )
 
 // fakeCons 提交即应用，模拟 standalone 的服务态路径。

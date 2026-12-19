@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/configsvc"
+	"github.com/trackz11/mini-nacos/internal/configsvc"
 )
 
 // ---------- config handler（M2 + M3 灰度） ----------

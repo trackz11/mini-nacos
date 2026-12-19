@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zelinw/mini-nacos/internal/bootstrap"
-	"github.com/zelinw/mini-nacos/internal/config"
+	"github.com/trackz11/mini-nacos/internal/bootstrap"
+	"github.com/trackz11/mini-nacos/internal/config"
 )
 
 func newServerCmd() *cobra.Command {

@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 // entriesPerSegment 每段日志条数；测试中可临时调小以覆盖跨段场景。

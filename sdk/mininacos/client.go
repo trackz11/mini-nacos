@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zelinw/mini-nacos/sdk/session"
-	"github.com/zelinw/mini-nacos/sdk/transport"
+	"github.com/trackz11/mini-nacos/sdk/session"
+	"github.com/trackz11/mini-nacos/sdk/transport"
 )
 
 // ContentEvent 配置变更事件。
@@ -117,6 +117,8 @@ type Client struct {
 	naming *Naming
 	config *ConfigAPI
 
+	changeLog *configChangeLog // 配置拉取/推送对比日志的最近已知值状态
+
 	closeOnce sync.Once
 }
 
@@ -143,8 +145,14 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 	cfg.ClientName = o.clientName
 	cfg.TLSClientConfig = o.tlsCfg
 
+	changeLog := newConfigChangeLog()
+	sessOpts := []session.Option{
+		// 推送到达且 digest 变化时记录对比日志（与 ConfigAPI.Get 的拉取日志共用状态去重）
+		session.WithConfigPushHook(func(ev ContentEvent) {
+			changeLog.record("push", ev.Namespace, ev.Group, ev.DataID, ev.Content, ev.Digest)
+		}),
+	}
 	var failover *fileCacheStore
-	var sessOpts []session.Option
 	if o.failoverDir != "" { // 空串视为未开启
 		failover = newFileCacheStore(o.failoverDir)
 		sessOpts = append(sessOpts, session.WithCacheStore(failover))
@@ -171,13 +179,14 @@ func NewClient(addr string, opts ...Option) (*Client, error) {
 	}
 
 	c := &Client{
-		opts:     o,
-		pick:     pick,
-		http:     httpClient,
-		tp:       tp,
-		sess:     sess,
-		failover: failover,
-		cancel:   cancel,
+		opts:      o,
+		pick:      pick,
+		http:      httpClient,
+		tp:        tp,
+		sess:      sess,
+		failover:  failover,
+		cancel:    cancel,
+		changeLog: changeLog,
 	}
 	c.naming = &Naming{c: c, beats: make(map[beatKey]*beatLoop)}
 	c.config = &ConfigAPI{c: c}

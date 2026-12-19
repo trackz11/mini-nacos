@@ -58,7 +58,9 @@ public final class MiniNacosClient implements AutoCloseable {
         // 3. 会话先于 dial 构造，保证 onReconnect 不错过首次重连（对齐 Go client.go）
         FileCacheStore cacheStore = config.failoverCacheDir() != null
                 ? new FileCacheStore(config.failoverCacheDir()) : null;
-        Session sess = cacheStore != null ? new Session(tp, cacheStore) : new Session(tp);
+        ConfigChangeLog changeLog = new ConfigChangeLog();
+        Session sess = new Session(tp, cacheStore, ev -> changeLog.record(
+                "push", ev.namespace, ev.group, ev.dataId, ev.content, ev.digest));
         try {
             tp.dial();
         } catch (MiniNacosException e) {
@@ -81,7 +83,7 @@ public final class MiniNacosClient implements AutoCloseable {
         });
         var http = HttpApiFactory.create(servers, config.token(), config.sslContext(), config.requestTimeout());
         this.namingService = new DefaultNamingService(config, http, sess, schedulerPool);
-        this.configService = new DefaultConfigService(config, http, sess);
+        this.configService = new DefaultConfigService(config, http, sess, changeLog);
         this.session = sess;
         this.transport = tp;
         this.scheduler = schedulerPool;

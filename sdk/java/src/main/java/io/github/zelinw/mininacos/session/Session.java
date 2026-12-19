@@ -66,6 +66,8 @@ public final class Session implements AutoCloseable {
     private final Transport tp;
     /** 容灾快照存取；null = 未开启内容缓存（design-m8 §1.3）。 */
     private final CacheStore cache;
+    /** 配置推送钩子：digest 变化被接受时在回调外调用（SDK 上层用于对比日志）；可为 null。 */
+    private final Consumer<ContentEvent> configPushHook;
 
     /** 全部订阅簿记与缓存由一把锁保护；回调一律在锁外执行。 */
     private final ReentrantLock lock = new ReentrantLock();
@@ -86,13 +88,19 @@ public final class Session implements AutoCloseable {
      * 须在 transport.dial() 之前构造（保证 onReconnect 不错过首次重连）。
      */
     public Session(Transport transport) {
-        this(transport, null);
+        this(transport, null, null);
     }
 
     /** 同上，开启容灾快照（cache 非 null 时播种 + 落盘，见类注释）。 */
     public Session(Transport transport, CacheStore cache) {
+        this(transport, cache, null);
+    }
+
+    /** 同上，另可注册配置推送钩子（仅 digest 变化被接受时在回调外调用）。 */
+    public Session(Transport transport, CacheStore cache, Consumer<ContentEvent> configPushHook) {
         this.tp = transport;
         this.cache = cache;
+        this.configPushHook = configPushHook;
         if (cache != null) {
             cache.load().ifPresent(this::seedSnapshot); // 播种；损坏/缺失由实现记日志返回 empty
         }
@@ -283,6 +291,13 @@ public final class Session implements AutoCloseable {
             lock.unlock();
         }
 
+        if (event != null && configPushHook != null) {
+            try {
+                configPushHook.accept(event); // 钩子在锁外执行（SDK 上层据此输出对比日志）
+            } catch (RuntimeException e) {
+                log.warn("mininacos: config push hook failed: {}", e.toString());
+            }
+        }
         if (cb != null && event != null) {
             cb.accept(event); // 回调在锁外执行
         }

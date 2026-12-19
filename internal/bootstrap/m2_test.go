@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/zelinw/mini-nacos/internal/config"
-	mininacos "github.com/zelinw/mini-nacos/sdk/mininacos"
+	"github.com/trackz11/mini-nacos/internal/config"
+	mininacos "github.com/trackz11/mini-nacos/sdk/mininacos"
 )
 
 // TestM2_RestartReconnect 全栈集成（design-m2 §11）：SDK 在跑时重启 server，

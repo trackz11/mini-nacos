@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/naming"
+	"github.com/trackz11/mini-nacos/internal/naming"
 )
 
 // ---------- naming DTO 与 handler（M1/M2 语义不变） ----------

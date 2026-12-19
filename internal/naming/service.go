@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zelinw/mini-nacos/internal/config"
-	"github.com/zelinw/mini-nacos/internal/consensus"
+	"github.com/trackz11/mini-nacos/internal/config"
+	"github.com/trackz11/mini-nacos/internal/consensus"
 )
 
 // Service 是命名服务门面（§7.5）：实现 consensus.StateMachine，

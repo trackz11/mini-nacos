@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zelinw/mini-nacos/sdk/mininacos"
+	"github.com/trackz11/mini-nacos/sdk/mininacos"
 )
 
 // AppConfig 演示用业务配置：只认 "replicas: N" 简单 kv（值语义，整体替换）。

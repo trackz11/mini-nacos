@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zelinw/mini-nacos/sdk/mininacos"
+	"github.com/trackz11/mini-nacos/sdk/mininacos"
 )
 
 // AppConfig 业务侧真正消费的配置对象：不可变（字段不对外暴露写入口），

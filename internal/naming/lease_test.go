@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/zelinw/mini-nacos/internal/config"
+	"github.com/trackz11/mini-nacos/internal/config"
 )
 
 func fastHB() config.HeartbeatConfig {
